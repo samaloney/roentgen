@@ -47,6 +47,11 @@ _FINE_GRID_MIN_ENERGY = 0.1  # keV
 _FINE_GRID_MAX_MARGIN = 1.02
 _FINE_GRID_EDGES = 101
 
+# Gauss-Legendre nodes for the exact path: per output channel, and over the whole -1 <= mu <= 1
+# range for the normalisation (more, since S(q,Z) is only piecewise smooth)
+_CHANNEL_NODES = 12
+_TOTAL_NODES = 128
+
 _SCATTERING_FUNCTION_FILE = roentgen._data_directory / "incoherent_scattering_function.csv"
 
 
@@ -207,6 +212,27 @@ def _value_locate(edges_1d, values):
     return np.searchsorted(edges_1d, values, side="right") - 1
 
 
+def _channel_fractions(photon_energy, channel_edges, elements):
+    """Fraction of the Compton cross-section of ``photon_energy`` that lands in each channel.
+
+    Each channel edge T maps to the scattering angle mu = 1 - T / (alpha (E - T)), so the
+    cross-section integrated over mu between the two edges is the probability of an electron
+    energy inside the channel (no Jacobian needed); the top edge is clipped at the maximum
+    electron energy, where mu = -1.
+    """
+    alpha = photon_energy / _ELECTRON_REST_ENERGY
+    t = np.clip(channel_edges, 0.0, _compton_max_electron_energy(photon_energy))
+    mu_edges = 1.0 - t / (alpha * (photon_energy - t))
+    mu_high, mu_low = mu_edges[:-1], mu_edges[1:]  # mu falls as electron energy rises
+    nodes, weights = np.polynomial.legendre.leggauss(_CHANNEL_NODES)
+    mu = 0.5 * (mu_high - mu_low)[:, None] * nodes + 0.5 * (mu_high + mu_low)[:, None]
+    in_channel = 0.5 * (mu_high - mu_low) * (_klein(photon_energy, mu, elements) @ weights)
+
+    nodes, weights = np.polynomial.legendre.leggauss(_TOTAL_NODES)
+    total = weights @ _klein(photon_energy, nodes, elements)
+    return in_channel / total
+
+
 @u.quantity_input
 def compton_scatter_matrix(
     channel_edges: u.Quantity[u.keV],
@@ -218,6 +244,14 @@ def compton_scatter_matrix(
     """The single-Compton-scatterer contribution to a detector response
     matrix: integrates the Klein-Nishina cross-section through the output
     channel edges for each input photon energy.
+
+    With ``exact=True`` each output channel's share is the cross-section integrated over the
+    scattering angle cosine between the channel's two edges (mapped with
+    ``mu = 1 - T / (alpha (E - T))``, the top clipped at the maximum electron energy) with a
+    Gauss-Legendre rule, divided by the integral over -1 <= mu <= 1. The columns of channels
+    covering 0 to the maximum electron energy therefore sum to ``compton_probability`` and the
+    Compton edge is not smeared. ``exact=False`` reproduces ``resp_calc_compton_scatter.pro``,
+    which samples a 100 bin log grid of the density at the channel centres.
 
     Parameters
     ----------
@@ -231,11 +265,12 @@ def compton_scatter_matrix(
     elements : optional
         As for `_klein`.
     exact : `bool`, optional
-        Use the exact Klein-Nishina formula and, for photon energies whose maximum electron
-        energy is above the last channel edge, the true width of the last output bin. `False`
-        reproduces ``resp_calc_compton_scatter.pro``, which uses the unclipped maximum
-        electron energy for that width and so overcounts there (the column can sum to more
-        than the Compton probability). Default `True`.
+        Use the exact Klein-Nishina formula and the per-channel angle integral described
+        above. `False` reproduces ``resp_calc_compton_scatter.pro``, with ``klein.pro``'s
+        cross-section and, for photon energies whose maximum electron energy is above the last
+        channel edge, the unclipped maximum electron energy as width of the last output bin,
+        which overcounts there (the column can sum to more than the Compton probability).
+        Default `True`.
 
     Returns
     -------
@@ -268,6 +303,13 @@ def compton_scatter_matrix(
         return compton_matrix
 
     for i in range(valid_photon_bins[0], n_photon_bins):
+        if exact:
+            compton_matrix[:, i] = (
+                _channel_fractions(photon_center[i], channel_edges_1, elements)
+                * compton_probability[i]
+            )
+            continue
+
         channel_center_i = channel_center.copy()
         channel_width_i = channel_width.copy()
         if max_channel_index[i] >= 0:
@@ -275,8 +317,8 @@ def compton_scatter_matrix(
                 channel_edges_2[0, max_channel_index[i]] * limited_max_energy[i]
             )
             channel_width_i[max_channel_index[i]] = (
-                limited_max_energy[i] if exact else max_electron_energy[i]
-            ) - channel_edges_2[0, max_channel_index[i]]
+                max_electron_energy[i] - channel_edges_2[0, max_channel_index[i]]
+            )
 
         fine_grid_edges = np.geomspace(
             _FINE_GRID_MIN_ENERGY, max_electron_energy[i] * _FINE_GRID_MAX_MARGIN, _FINE_GRID_EDGES
@@ -284,7 +326,9 @@ def compton_scatter_matrix(
         fine_bins = edge_products(fine_grid_edges)
         fine_width, fine_center = fine_bins.width, fine_bins.gmean
 
-        differential_cross_section = _klein_electron(photon_center[i], fine_center, elements, exact)
+        differential_cross_section = _klein_electron(
+            photon_center[i], fine_center, elements, exact=False
+        )
         total_cross_section = np.sum(fine_width * differential_cross_section)
 
         n_valid_channels = max_channel_index[i] + 1

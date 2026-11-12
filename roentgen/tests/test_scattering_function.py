@@ -1,10 +1,13 @@
 import numpy as np
 import pytest
+from scipy.integrate import quad
 from numpy.testing import assert_allclose
 
 import astropy.units as u
 
 from roentgen.absorption.material import Material, Response
+from roentgen.response.compton import _ELECTRON_REST_ENERGY
+from roentgen.response.compton import _compton_max_electron_energy as compton_max_electron_energy
 from roentgen.response.compton import _klein as klein
 from roentgen.response.compton import compton_scatter_matrix, incoherent_scattering_function
 
@@ -97,3 +100,52 @@ def test_compton_last_bin_width_not_oversized():
     # the part of the continuum inside the channels can't exceed the Compton probability
     assert corrected.sum() < 1.0
     assert ssw.sum() > 1.0
+
+
+def _angle_cosine(energy, electron_energy):
+    return np.clip(
+        1.0 - electron_energy / (energy / _ELECTRON_REST_ENERGY * (energy - electron_energy)), -1, 1
+    )
+
+
+def _compton_column(energy, elements=None):
+    """Matrix column of a unit-probability Compton interaction, on channels that run past the
+    maximum electron energy, and the channel edges."""
+    edges = np.linspace(0.0, 1.3 * compton_max_electron_energy(energy), 60)
+    photon_edges = np.array([energy / 1.001, energy * 1.001])  # geometric mean is energy
+    column = compton_scatter_matrix(edges * u.keV, photon_edges * u.keV, np.array([1.0]), elements)
+    return column[:, 0], edges
+
+
+@pytest.mark.parametrize("elements", [None, {26: 1.0}, {31: 0.5, 33: 0.5}])
+@pytest.mark.parametrize("energy", [30.0, 100.0, 500.0])
+def test_compton_scatter_matrix_integrates_over_channels(energy, elements):
+    column, edges = _compton_column(energy, elements)
+    t = np.minimum(edges, compton_max_electron_energy(energy))
+    mu = _angle_cosine(energy, t)
+
+    def integral(a, b):
+        return quad(
+            lambda m: klein(energy, np.array([m]), elements)[0], a, b, epsabs=0, epsrel=1e-10
+        )[0]
+
+    expected = np.array([integral(b, a) for a, b in zip(mu[:-1], mu[1:])]) / integral(-1.0, 1.0)
+    # S(q,Z) is interpolated log-log from a table, so its kinks limit the quadrature
+    atol = 1e-12 if elements is None else 1e-5
+    assert_allclose(column, expected, rtol=1e-6, atol=atol)
+    assert_allclose(column.sum(), 1.0, atol=max(atol, 1e-6))
+
+
+@pytest.mark.parametrize("energy", [30.0, 100.0, 500.0])
+def test_compton_scatter_matrix_matches_xraylib(energy):
+    xraylib = pytest.importorskip("xraylib")
+    column, edges = _compton_column(energy)
+    theta = np.arccos(_angle_cosine(energy, np.minimum(edges, compton_max_electron_energy(energy))))
+
+    def rate(angle):
+        return 2 * np.pi * np.sin(angle) * xraylib.DCS_KN(energy, angle)
+
+    expected = np.array(
+        [quad(rate, a, b, epsabs=0, epsrel=1e-10)[0] for a, b in zip(theta[:-1], theta[1:])]
+    )
+    assert_allclose(column, expected / xraylib.CS_KN(energy), rtol=1e-6, atol=1e-12)

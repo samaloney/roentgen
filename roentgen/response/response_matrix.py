@@ -193,7 +193,10 @@ def _compute_response_matrix(
         oversized when the maximum electron energy is above the last channel edge; the
         window/filter transmission is not applied to the Compton continuum; and peaks of
         photons outside the output range spill into the neighbouring column or the first
-        output bin rather than being dropped. Default `False` corrects all four.
+        output bin rather than being dropped. Otherwise the continuum is integrated over
+        scattering angle across each output channel (Gauss-Legendre, so each column sums to
+        the Compton probability) instead of sampled from a coarse log grid; that grid is also
+        reproduced. Default `False` corrects all four and integrates.
 
     Returns
     -------
