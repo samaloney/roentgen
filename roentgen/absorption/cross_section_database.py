@@ -223,9 +223,10 @@ class XrayLibDatabase(CrossSectionDatabase):
             ) from None
         z = _atomic_number(element)
         energies, rates = [], []
-        # individual K-X transitions only, KA_LINE/KB_LINE are sums of them
+        # Individual L/M/N transitions; xraylib supplies O/P rates as groups.
+        # Exclude KA_LINE/KB_LINE and individual O/P constants to avoid overlap.
         for name in dir(xraylib):
-            if re.fullmatch(r"K[LMNOP]\d_LINE", name):
+            if re.fullmatch(r"K(?:[LMN]\d|[OP])_LINE", name):
                 try:
                     energy = xraylib.LineEnergy(z, getattr(xraylib, name))
                     rate = xraylib.RadRate(z, getattr(xraylib, name))

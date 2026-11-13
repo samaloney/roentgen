@@ -94,6 +94,26 @@ def test_detector_database_supplies_k_shell_data(database, monkeypatch):
     assert 0 < probability.sum() < 1
 
 
+@pytest.mark.parametrize("element", ["I", "Au", "Pb", "U"])
+def test_xraylib_k_shell_branching_rates_sum_to_one(element):
+    pytest.importorskip("xraylib")
+    _, _, _, rates = get_database("xraylib").k_shell(element)
+    # Check raw rates before fluorescence normalises them: omitted or duplicated
+    # transitions must not be hidden by that normalisation. Allow table rounding.
+    assert_allclose(rates.sum(), 1.0, rtol=0, atol=5e-5)
+
+
+@pytest.mark.parametrize("expected_energy", [115.278, 115.558])
+def test_xraylib_uranium_outer_shell_escape_lines(expected_energy):
+    pytest.importorskip("xraylib")
+    detector = Material("U", 1 * u.mm, database="xraylib")
+    probability, energies = fluorescence_escape(np.array([150.0]) * u.keV, detector)
+    # Uranium's KO and KP groups must each contribute one escape line.
+    matching = np.isclose(energies.to_value(u.keV), expected_energy, rtol=0, atol=1e-3)
+    assert np.count_nonzero(matching) == 1
+    assert probability[0, matching][0] > 0
+
+
 @pytest.mark.parametrize(
     "z, fitted",
     # "fitted values" column of Table III.IV, Bambynek et al., Rev. Mod. Phys. 44, 716 (1972)
