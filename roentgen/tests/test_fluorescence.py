@@ -40,7 +40,10 @@ def test_generic_matches_ported_constants(material, density, database):
     name = fluorescence.SUPPORTED_DETECTORS[
         frozenset(s.capitalize() for s in detector.list_symbols)
     ]
-    ported, _ = fluorescence._DISPATCH[name](_ENERGY, 0.0)
+    mcmaster = get_database("mcmaster")
+    ported, _ = fluorescence._DISPATCH[name](
+        _ENERGY, 0.0, lambda el, e: mcmaster.photoelectric(el, e * u.keV).to_value("cm2/g")
+    )
     generic, _ = fluorescence._generic(_ENERGY, detector, 0.0)
     assert_allclose(generic.sum(axis=1), ported.sum(axis=1), rtol=0.1, atol=1e-4)
 
