@@ -71,13 +71,22 @@ def test_ported_constants_only_for_mcmaster():
     assert len(xcom_lines) > 2  # generic model
 
 
-@pytest.mark.parametrize("database", ["mcmaster", "xcom", "xraylib", "xraydb"])
+@pytest.mark.parametrize(
+    ("database", "reference"),
+    [
+        ("mcmaster", "xraylib"),
+        ("xcom", "xraylib"),
+        ("xraydb", "xraylib"),
+        ("xraydb", "mcmaster"),
+    ],
+)
 @pytest.mark.parametrize("element", ["Cd", "I", "Au"])
-def test_k_shell_data_agrees_between_databases(database, element):
-    pytest.importorskip("xraylib")
-    pytest.importorskip("xraydb")
+def test_k_shell_data_agrees_between_databases(database, reference, element):
+    for name in (database, reference):
+        if name in ("xraylib", "xraydb"):
+            pytest.importorskip(name)
     k_edge, k_yield, energies, intensity = get_database(database).k_shell(element)
-    ref_edge, ref_yield, _, _ = get_database("xraylib").k_shell(element)
+    ref_edge, ref_yield, _, _ = get_database(reference).k_shell(element)
     assert_allclose(k_edge.to_value(u.keV), ref_edge.to_value(u.keV), rtol=1e-3)
     assert_allclose(k_yield, ref_yield, rtol=0.05)
     assert energies.size == intensity.size > 0
