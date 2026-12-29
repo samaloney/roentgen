@@ -490,6 +490,7 @@ class Response(object):
         fwhm : callable, optional
             ``fwhm(energy) -> fwhm``, the detector's energy resolution as a
             function of energy, taking and returning `astropy.units.Quantity`.
+            A scalar return value applies the same FWHM to every channel.
             If not given, no resolution broadening is applied
             (``pulse_height_matrix`` and ``smatrix`` will be `None`).
         theta : `astropy.units.Quantity`, optional

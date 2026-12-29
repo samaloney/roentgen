@@ -53,6 +53,7 @@ def pulse_spread_matrix(eout_edges: u.Quantity[u.keV], fwhm_func):
     n_output = eout_bins.width.size
 
     sigma = fwhm_func(eout_center * u.keV).to_value(u.keV) / _FWHM_TO_SIGMA
+    sigma = np.broadcast_to(sigma, eout_center.shape)
 
     pulse_spread = np.zeros((n_output, n_output))
     for i in range(n_output):

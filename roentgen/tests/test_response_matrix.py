@@ -338,3 +338,29 @@ def test_response_matrix_accepts_aligned_output_edges_in_other_units(selection, 
 
     assert rm.eloss_matrix.shape == (edges_out.size - 1, edges_in.size - 1)
     np.testing.assert_allclose(rm.eout.to_value(u.keV), edges_in[selection].value)
+
+
+@pytest.mark.parametrize("ssw_compatible", [False, True])
+def test_scalar_fwhm_matches_constant_array(ssw_compatible):
+    response = Response(
+        Material("Be", 1 * u.mm, database="mcmaster"),
+        Material("Si", 500 * u.micron, database="mcmaster"),
+    )
+    edges = [10, 11, 12, 13] * u.keV
+    scalar = response.response_matrix(
+        edges, fwhm=lambda energy: 500 * u.eV, ssw_compatible=ssw_compatible
+    )
+    vector = response.response_matrix(
+        edges, fwhm=lambda energy: np.full(energy.shape, 0.5) * u.keV, ssw_compatible=ssw_compatible
+    )
+    np.testing.assert_allclose(scalar.pulse_height_matrix, vector.pulse_height_matrix)
+
+
+def test_single_output_channel():
+    response = Response(
+        Material("Be", 1 * u.mm, database="mcmaster"),
+        Material("Si", 500 * u.micron, database="mcmaster"),
+    )
+    rm = response.response_matrix([10, 15, 20] * u.keV, [10, 20] * u.keV)
+    assert rm.eloss_matrix.shape == (1, 2)
+    assert np.all(rm.eloss_matrix.value > 0)
