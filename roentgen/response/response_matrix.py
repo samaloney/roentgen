@@ -1,28 +1,13 @@
-"""
-Detector response-matrix calculation a port of SSW's ``resp_calc.pro``.
+"""Detector response matrices based on SolarSoft's ``resp_calc.pro``.
 
-Builds the full energy-redistribution matrix for a detector: for a grid of
-input photon energies, the probability of a photon being measured in each
-output (PHA) energy bin, including the photopeak (photoelectric capture),
-single Compton-scatter escape, K-shell fluorescence escape peaks, and
-(optionally) Gaussian resolution broadening.
+The response combines photoelectric absorption, K-shell fluorescence
+escape and single Compton scattering, with optional Gaussian broadening.
+See :ref:`response-model-limits` and :ref:`response-ssw-compatibility`.
 
-Two divergences from ``resp_calc.pro``, both intentional and documented at
-the call sites that make them: window/filter attenuation reuses
-`~roentgen.absorption.material.Material.transmission`/`Stack.transmission`
-(whichever cross-section database the optical path `Material` was built
-with) rather than re-deriving it it from the McMaster data the way
-``xsec.pro``'s ``'AB'`` type does; and the CdTe fluorescence branch fixes a
-latent indexing bug in ``fluorescence.pro`` (see
-`roentgen.response.fluorescence`).
-
-Note this divergence isn't neutralised by building the window `Material`
-with ``database="xcom"``: although ``xsec.pro`` *can* compute its ``'AB'``
-type from XCOM data (via its ``use_xcom`` keyword), ``resp_calc.pro`` never
-sets that keyword -- its window attenuation (and everything else) is always
-McMaster-based. Only ``database="mcmaster"`` on the window actually matches
-``resp_calc.pro``'s real numbers; ``"xcom"`` is a third, independently
-different source, not an alternate match.
+In compatibility mode, window transmission uses the database selected
+for each optical element and CdTe escape attenuation uses per-line indexing.
+SSW uses McMaster coefficients for the window and can index the wrong CdTe
+line when calculating several photon energies at once.
 
 .. todo::
     Support arbitrary output grids by integrating the response within each
@@ -213,16 +198,10 @@ def _compute_response_matrix(
         If `True` and ``eout`` isn't given, use a a linear (rather than log)
         output energy grid.
     ssw_compatible : `bool`, optional
-        If `True`, use the legacy ``resp_calc.pro`` calculations, including the fixed
-        fluorescence mixture weights and original logarithm. The Compton
-        continuum uses geometric input bin centers instead of arithmetic centers.
-        It uses ``klein.pro``'s cross-section, which has an extra factor
-        of E'/E (see `roentgen.response.compton`); the last Compton output bin is
-        oversized when the maximum electron energy is above the last channel edge; the
-        window/filter transmission is not applied to the Compton continuum; and peaks of
-        photons outside the output range spill into the neighbouring column or the first
-        output bin. SSW interpolates peaks between channel centers before
-        applying Gaussian broadening. Default is `False`.
+        Use the legacy Compton, fluorescence and peak redistribution
+        calculations from ``resp_calc.pro``. The default (`False`) uses
+        the corrected calculations. See :ref:`response-ssw-compatibility`
+        for differences and the limits of IDL agreement.
 
     Returns
     -------

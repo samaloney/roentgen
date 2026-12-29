@@ -152,9 +152,7 @@ def compton_scatter_matrix(
     compton_probability,
     exact=True,
 ):
-    """The single-Compton-scatterer contribution to a detector response
-    matrix: integrates the Klein-Nishina cross-section through the output
-    channel edges for each input photon energy.
+    """Estimate the single-scatter Compton contribution to a detector response.
 
     Parameters
     ----------

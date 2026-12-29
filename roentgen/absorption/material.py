@@ -468,15 +468,15 @@ class Response(object):
         K-shell fluorescence escape peaks, and (if ``fwhm`` is given)
         Gaussian resolution broadening.
 
-        ``self.detector`` must be a `Material` built with
-        ``database="mcmaster"`` or ``database="xcom"`` (a single element, or
-        a dict of elements) -- the photoelectric/Compton split this needs
-        isn't available from the default NIST-backed data. ``"mcmaster"``
-        matches ``resp_calc.pro`` exactly (valid 1-1000 keV); ``"xcom"`` uses
-        current NIST data over a wider range (1 keV-1e8 keV). Fluorescence
-        escape further requires the detector's elements to match one of
-        `roentgen.response.fluorescence.SUPPORTED_DETECTORS`
-        (Ge, Si, NaI, CsI, CdTe, or SXS).
+        The detector needs separate photoelectric and Compton coefficients.
+        Use ``database="mcmaster"`` or ``database="xcom"`` with Ge, Si,
+        NaI, CsI, CdTe or SXS. See `roentgen.response.fluorescence`.
+
+        .. warning::
+            Compton channel probabilities use approximate sampling and can
+            sum incorrectly. The XCOM response omits Rayleigh losses and
+            pair production even where the tables cover these processes.
+            See :ref:`response-model-limits`.
 
         Parameters
         ----------
@@ -502,16 +502,10 @@ class Response(object):
         area : `astropy.units.Quantity`, optional
             Detector geometric area. Default 1 cm2.
         ssw_compatible : `bool`, optional
-            If `True`, use the legacy ``resp_calc.pro`` calculations, including the fixed
-            fluorescence mixture weights and and original logarithm. The Compton
-            continuum uses geometric input bin centers instead of arithmetic centers.
-            It uses ``klein.pro``'s cross-section, which has an extra factor
-            of E'/E (see `roentgen.response.compton`); the last Compton output bin is
-            oversized when the maximum electron energy is above the last channel edge; the
-            window/filter transmission is not applied to the Compton continuum; and peaks of
-            photons outside the output range spill into the neighbouring column or the first
-            output bin. SSW interpolates peaks between channel centers before
-            applying Gaussian broadening. Default is `False`.
+            Use the legacy Compton, fluorescence and peak redistribution
+            calculations from ``resp_calc.pro``. The default (`False`) uses
+            the corrected calculations. See :ref:`response-ssw-compatibility`
+            for differences and the limits of IDL agreement.
 
         Returns
         -------
