@@ -5,7 +5,7 @@ from numpy.testing import assert_allclose
 import astropy.units as u
 
 from roentgen.absorption.cross_section_database import get_database
-from roentgen.absorption.material import Material
+from roentgen.absorption.material import Material, Response, Stack
 from roentgen.response import fluorescence
 from roentgen.lines.lines import k_fluorescence_yield
 from roentgen.response.fluorescence import fluorescence_escape
@@ -142,3 +142,74 @@ def test_xraylib_uranium_outer_shell_escape_lines(expected_energy):
 )
 def test_k_fluorescence_yield_reproduces_bambynek_table(z, fitted):
     assert_allclose(k_fluorescence_yield(z), fitted, atol=6e-4)
+
+
+@pytest.mark.parametrize("database", ["mcmaster", "xcom"])
+def test_carbon_below_line_cutoff(database):
+    detector = Material("C", 1 * u.mm, database=database)
+    probability, lines = fluorescence_escape([5, 10] * u.keV, detector)
+    assert probability.shape == (2, 0)
+    assert lines.shape == (0,) and lines.unit == u.keV
+
+    # Photoabsorption still produces a full-energy peak without modeled escape.
+    rm = Response(Stack([]), detector).response_matrix([5, 10, 15] * u.keV)
+    assert np.all(rm.efficiency > 0)
+    assert_allclose(rm.eloss_matrix.value, np.diag(rm.efficiency))
+
+
+@pytest.mark.parametrize("database", ["xraylib", "xraydb"])
+def test_optional_backend_sub_kev_lines(database):
+    pytest.importorskip(database)
+    detector = Material("C", 1 * u.mm, database=database)
+    probability, lines = fluorescence_escape(5 * u.keV, detector)
+    assert lines.size > 0
+    assert np.all((lines >= 0.1 * u.keV) & (lines < 1 * u.keV))
+    assert np.all(probability > 0)
+
+
+def test_cutoff_preserves_original_branching_fractions(monkeypatch):
+    database = get_database("xcom")
+    monkeypatch.setattr(
+        database, "k_shell", lambda symbol: (1.1 * u.keV, 0.2, [0.9, 1.0] * u.keV, np.array([3, 1]))
+    )
+    _, _, energies, branching = fluorescence._k_shell(database, "Na")
+    assert_allclose(energies, [1.0])
+    assert_allclose(branching, [0.25])
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_mixture_does_not_hide_missing_or_invalid_data(monkeypatch, missing):
+    detector = Material({"C": 1, "Si": 1, "Ge": 1}, 1 * u.mm, database="xcom")
+    original = detector._database.k_shell
+
+    def lookup(symbol):
+        if symbol != "Ge":
+            return original(symbol)
+        if missing:
+            return 11.1 * u.keV, 0.54, [] * u.keV, np.array([])
+        raise ValueError("unexpected backend error")
+
+    monkeypatch.setattr(detector._database, "k_shell", lookup)
+    with pytest.raises(ValueError, match="Ge" if missing else "unexpected backend error"):
+        fluorescence_escape(30 * u.keV, detector)
+
+
+@pytest.mark.parametrize("line, intensity", [(np.nan, 1.0), (1.5, 0.0), (1.5, np.nan)])
+def test_invalid_line_data_raise(monkeypatch, line, intensity):
+    detector = Material("Si", 1 * u.mm, database="xcom")
+    monkeypatch.setattr(
+        detector._database,
+        "k_shell",
+        lambda symbol: (1.84 * u.keV, 0.05, [line] * u.keV, np.array([intensity])),
+    )
+    with pytest.raises(ValueError, match="Invalid K fluorescence.*Si"):
+        fluorescence_escape(10 * u.keV, detector)
+
+
+def test_hydrogen_in_mixture_contributes_attenuation_without_escape_lines():
+    pytest.importorskip("xraylib")
+    detector = Material({"H": 1, "Si": 4}, 1 * u.mm, density=1 * u.g / u.cm**3, database="xraylib")
+    probability, lines = fluorescence_escape(10 * u.keV, detector)
+    _, _, si_lines, _ = detector._database.k_shell("Si")
+    assert_allclose(lines, si_lines)
+    assert 0 < probability.sum() < 1

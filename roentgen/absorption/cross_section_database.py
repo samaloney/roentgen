@@ -86,6 +86,9 @@ class CrossSectionDatabase:
     # short name used to select this database, e.g. `Material(..., database="nist")`
     name = None
 
+    #: Lowest fluorescence line energy used for photoelectric attenuation.
+    min_line_energy = 1 * u.keV
+
     def total(self, element, energy):
         """Total mass attenuation coefficient."""
         raise NotImplementedError
@@ -186,6 +189,7 @@ class XrayLibDatabase(CrossSectionDatabase):
     """Cross-sections from the optional ``xraylib`` package."""
 
     name = "xraylib"
+    min_line_energy = 0.1 * u.keV
 
     def _cs(self, function_name, element, energy):
         try:
@@ -249,6 +253,7 @@ class XrayDBDatabase(CrossSectionDatabase):
     """Elam-table cross-sections from the optional ``xraydb`` package."""
 
     name = "xraydb"
+    min_line_energy = 0.1 * u.keV
 
     def _mu(self, kind, element, energy):
         try:

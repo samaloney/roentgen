@@ -22,8 +22,10 @@ comes from the detector's own cross-section database
 (`~roentgen.absorption.cross_section_database.CrossSectionDatabase.k_shell`), so all of a
 `~roentgen.absorption.material.Material`'s numbers have one source. Databases without
 K-shell data of their own use roentgen's bundled data, ω_K from the semiempirical fit of
-Bambynek et al. [1]_ and the lines in `roentgen.lines`. Lines below 1 keV are
-dropped (outside the range of the McMaster and XCOM tables, and of negligible yield).
+Bambynek et al. [1]_ and the lines in `roentgen.lines`. The generic model retains lines at or above
+1 keV for McMaster and XCOM and 0.1 keV for xraylib and xraydb. Omitted
+lines do not transfer their branching fractions to the the retained lines.
+xraydb warns that its attenuation data blow 0.8 keV are unreliable.
 
 .. [1] Bambynek et al., Rev. Mod. Phys. 44, 716 (1972).
 """
@@ -33,9 +35,6 @@ import numpy as np
 import astropy.units as u
 
 __all__ = ["SUPPORTED_DETECTORS", "fluorescence_escape"]
-
-# keV, lines below this are outside the range of the McMaster and XCOM tables
-_MIN_LINE_ENERGY = 1.0
 
 #: Hard coded detector support
 SUPPORTED_DETECTORS = {
@@ -293,14 +292,29 @@ _DISPATCH = {
 
 
 def _k_shell(database, symbol):
-    """K edge, ω_K, and the K lines >= 1 keV with branching fractions (summing to 1)."""
+    """Return the K edge, yield and retained lines with their original branching fractions."""
     k_edge, k_yield, energies, intensity = database.k_shell(symbol)
-    k_edge, energies = k_edge.to_value(u.keV), energies.to_value(u.keV)
-    keep = energies >= _MIN_LINE_ENERGY
-    energies, intensity = energies[keep], intensity[keep]
-    if energies.size:
-        intensity = intensity / intensity.sum()
-    return k_edge, k_yield, energies, intensity
+    cutoff = database.min_line_energy
+    if not np.isfinite(k_edge) or k_edge <= 0 * u.keV or not 0 <= k_yield <= 1:
+        raise ValueError(f"Invalid K edge or yield for {symbol} in {database.name}.")
+    if not np.all(np.isfinite(energies)) or np.any(energies <= 0 * u.keV):
+        raise ValueError(f"Invalid K fluorescence energies for {symbol} in {database.name}.")
+    if not energies.size and not intensity.size:
+        if k_edge > cutoff and k_yield > 0:
+            raise ValueError(f"No K fluorescence line data for {symbol} in {database.name}.")
+        return k_edge.to_value(u.keV), k_yield, np.empty(0), np.empty(0)
+
+    total = intensity.sum()
+    if (
+        intensity.shape != energies.shape
+        or not np.all(np.isfinite(intensity))
+        or np.any(intensity < 0)
+        or total <= 0
+    ):
+        raise ValueError(f"Invalid K fluorescence intensities for {symbol} in {database.name}.")
+    branching = intensity / total
+    keep = energies >= cutoff
+    return k_edge.to_value(u.keV), k_yield, energies[keep].to_value(u.keV), branching[keep]
 
 
 def _generic(energy_kev, detector, theta_deg, ssw_compatible):
@@ -311,10 +325,10 @@ def _generic(energy_kev, detector, theta_deg, ssw_compatible):
 
     line_energy, k_edge_energy, yield_weight = [], [], []
     for symbol, mass_fraction in zip(detector.list_symbols, detector.fractional_masses):
-        try:
-            k_edge, k_yield, energies, branching = _k_shell(detector._database, symbol)
-        except ValueError:  # the database has no K-shell data for this element
+        # H and He have no occupied outer shell to fill a K vacancy.
+        if mass_fraction == 0 or symbol in ("H", "He"):
             continue
+        k_edge, k_yield, energies, branching = _k_shell(detector._database, symbol)
         if energies.size == 0:
             continue
         element_pe = detector._database.photoelectric(symbol, energy).to_value("cm2/g")
@@ -324,7 +338,7 @@ def _generic(energy_kev, detector, theta_deg, ssw_compatible):
             k_edge_energy.append(k_edge)
             yield_weight.append(k_yield * branch * element_share)
     if not line_energy:
-        raise ValueError(f"No K fluorescence line data for detector material {detector.symbol}.")
+        return np.zeros((energy_kev.size, 0)), u.Quantity([], u.keV)
 
     escape_weighted_pe = detector.photoelectric_mass_attenuation_coefficient(
         u.Quantity(line_energy, u.keV)
@@ -368,7 +382,15 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False)
         ``(n_energy, n_lines)`` probability of fluorescence escape at each
         line, per incident photon.
     escape_line_energy : `astropy.units.Quantity`
-        Escape line energies.
+        Escape line energies. When the generic model has no lines within
+        the backend energy range, this array is empty and the the probability
+        array has shape ``(n_energy, 0)``.
+
+    Raises
+    ------
+    ValueError
+        If a contributing element lacks line data for a K edge above the
+        cutoff, or if its K-shell data are invalid.
     """
     theta_deg = theta.to_value(u.deg)
     energy_kev = np.atleast_1d(energy.to_value(u.keV)).astype(float)
