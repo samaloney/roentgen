@@ -15,6 +15,7 @@ It also includes the generation of x-rays from emission lines as well as emissio
 
     transmission_bkg
     transmission
+    databases
     element_list
     attenuators
     cxro_compare

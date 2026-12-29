@@ -46,21 +46,12 @@ class Material(object):
         in :download:`compounds_mixtures.csv <../../roentgen/data/compounds_mixtures.csv>` for compounds.
         If many materials are present, calculates the weighted density.
     database : `str`, optional
-        The cross-section data source to use: ``"nist"`` (default),
-        ``"mcmaster"``, ``"xcom"``, ``"xraylib"`` or ``"xraydb"``. Despite the name, ``"nist"`` isn't
-        "the" NIST source -- ``"xcom"`` is *also* NIST data, just from a
-        different NIST publication (see
-        `~roentgen.absorption.cross_section_database` for the distinction).
-        All but ``"nist"`` additionally provide the
-        photoelectric/Compton/Rayleigh split (see
-        `photoelectric_mass_attenuation_coefficient`,
-        `compton_mass_attenuation_coefficient`) but only for materials made
-        up of individual elements (not named compounds). ``"mcmaster"`` is
-        the McMaster et al. 1969/1970 data (valid 1-1000 keV, matches SSW's
-        ``resp_calc.pro``); ``"xcom"`` is current NIST XCOM data (valid
-        1 keV-1e8 keV, one more element covered) -- see
-        `roentgen.absorption.mcmaster`/`roentgen.absorption.xcom`. ``"xraylib"`` and
-        ``"xraydb"`` use the optional packages of those names.
+        Cross-section source for this material. The default ``"nist"``
+        provides total attenuation for elements and named compounds.
+        For individual elements and mixtures specified by relative mass,
+        ``"mcmaster"``, ``"xcom"``, ``"xraylib"`` and ``"xraydb"``
+        also provide component coefficients. See :doc:`/guide/databases`
+        for installation, energy ranges and fluorescence data.
 
     .. warning::
         Elements beyond z = 92 are not supported by this class.
@@ -176,10 +167,8 @@ class Material(object):
     def photoelectric_mass_attenuation_coefficient(self, energy):
         """The photoelectric-only mass attenuation coefficient.
 
-        Only available for materials made up of individual elements, and
-        only for databases which provide component cross-sections
-        (``database="mcmaster"``, valid 1-1000 keV, or ``database="xcom"``,
-        valid 1 keV-1e8 keV).
+        Available for elements and mixtures with ``"mcmaster"``, ``"xcom"``,
+        ``"xraylib"`` or ``"xraydb"``. See :doc:`/guide/databases` for energy ranges.
 
         Parameters
         ----------
@@ -204,10 +193,8 @@ class Material(object):
     def compton_mass_attenuation_coefficient(self, energy):
         """The incoherent (Compton) scattering-only mass attenuation coefficient.
 
-        Only available for materials made up of individual elements, and
-        only for databases which provide component cross-sections
-        (``database="mcmaster"``, valid 1-1000 keV, or ``database="xcom"``,
-        valid 1 keV-1e8 keV).
+        Available for elements and mixtures with ``"mcmaster"``, ``"xcom"``,
+        ``"xraylib"`` or ``"xraydb"``. See :doc:`/guide/databases` for energy ranges.
 
         Parameters
         ----------
@@ -507,9 +494,9 @@ class Response(object):
         area : `astropy.units.Quantity`, optional
             Detector geometric area. Default 1 cm2.
         scattering_function : `bool`, keyword-only, optional
-            If `True`, include the incoherent scattering function S(q,Z) in the
-            shape of the Compton continuum (see `roentgen.response.compton`),
-            otherwise plain Klein-Nishina as in ``resp_calc.pro``. Default `False`.
+            Use the bundled incoherent scattering function to account for
+            bound electrons in the Compton continuum. The default (`False`)
+            assumes free electrons. See :doc:`/examples/tutorial_14`.
         ssw_compatible : `bool`, keyword-only, optional
             Use the legacy Compton, fluorescence and peak redistribution
             calculations from ``resp_calc.pro``. The default (`False`) uses

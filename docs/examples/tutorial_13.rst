@@ -6,6 +6,7 @@ resolution also spreads the measured energies around each deposited energy.
 ``Response.response_matrix()`` models these effects. Each column represents
 one incident photon energy bin and each row represents one measured channel.
 
+See :doc:`/guide/databases` for installation and energy ranges.
 Use ``database="mcmaster"``, ``"xcom"`` or the optional ``"xraylib"`` or
 ``"xraydb"`` backends. The default ``"nist"`` tables provide only total
 attenuation. McMaster uses SSW fluorescence constants for Ge, Si, NaI,

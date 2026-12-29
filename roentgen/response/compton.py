@@ -1,6 +1,6 @@
 """
 Compton scattering physics: the Klein-Nishina differential cross-section and
-the single-Compton-scatter contribuion to a detector response matrix.
+the single-Compton-scatter contribution to a detector response matrix.
 
 Port of SSW's ``klein.pro``, ``klein_elctrn.pro``,
 ``compton_max_electron_energy.pro``, and ``resp_calc_compton_scatter.pro``.
@@ -22,6 +22,7 @@ low-momentum-transfer scattering, more significant at low energy / high Z).
 The tabulated data (z=1-98, see :download:`scripts/extract_scattering_function.py
 <../../scripts/extract_scattering_function.py>`) is independent of the
 cross-section database used for the interaction probabilities.
+See :doc:`/examples/tutorial_14` for a comparison of the two continua.
 """
 
 from functools import cache

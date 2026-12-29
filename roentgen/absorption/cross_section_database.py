@@ -1,39 +1,14 @@
 """
 Pluggable cross-section data sources for `~roentgen.absorption.material.Material`.
 
-roentgen ships five data sources. Note that two of them are both NIST data, just from different NIST publications,
- ``"nist"`` is *not* "the" NIST source, it's specifically the older total-only tables:
+Choose the database for each material with ``database``. See
+:doc:`/guide/databases` for installation examples, energy ranges and
+the distinction between the NIST total attenuation and XCOM tables.
 
-- ``"nist"`` (the default) — roentgen's existing per-element/compound total
-  mass attenuation coefficient tables (see `MassAttenuationCoefficient`),
-  from NIST's *X-Ray Mass Attenuation Coefficients* tables (Hubbell &
-  Seltzer, physics.nist.gov/PhysRefData/XrayMassCoef/). Only the total
-  coefficient is available; there's no split between interaction types in
-  this data.
-- ``"mcmaster"`` — the McMaster et al. 1969/1970 coefficients used by
-  SSW's xray package (see `roentgen.absorption.mcmaster`). Provides
-  the total *and* the individual photoelectric, coherent (Rayleigh), and
-  incoherent (Compton) components, needed to build a detector response
-  matrix (`Response.response_matrix`). Valid 1-1000 keV.
-- ``"xcom"`` — current NIST *XCOM* data (physics.nist.gov/PhysRefData/Xcom/,
-  a separate, actively-maintained NIST database/tool -- distinct from the
-  ``"nist"`` source above despite both being NIST), also bundled with SSW
-  (see `roentgen.absorption.xcom`), read via the same component split as
-  ``"mcmaster"`` but over a much wider energy range (1 keV to 1e8 keV).
-  Covers one more element than ``"mcmaster"`` (z=1-92 except z=91, vs. 87
-  elements for ``"mcmaster"``).
-
-- ``"xraylib"`` — the `xraylib <https://github.com/tschoonj/xraylib>`__ package
-  (optional dependency, ``pip install xraylib``); total, photoelectric,
-  coherent and incoherent components.
-- ``"xraydb"`` — the `xraydb <https://xraypy.github.io/XrayDB/>`__ package's
-  Elam tables (optional dependency, ``pip install xraydb``); total,
-  photoelectric, coherent and incoherent components. Valid 0.1-800 keV.
-
-Which source a `Material` uses is an explicit, per-`Material` choice (the
-``database`` keyword), rather than something a function silently decides on
-your behalf. This also gives a slot for adding further sources later
-without another API change.
+The optional `xraylib <https://github.com/tschoonj/xraylib>`__ and
+`xraydb <https://xraypy.github.io/XrayDB/>`__ backends supply both
+component cross-sections and K-shell data. The bundled scattering
+function is available independently of these optional packages.
 """
 
 import re
