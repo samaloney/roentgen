@@ -400,3 +400,58 @@ def test_escape_factor_near_zero():
     ratios = np.array([0.0, 1e-18, 1e-5, 1e-4, 1.0])
     expected = [0.0, 5e-19, 4.999966666916665e-6, 4.999666691664667e-5, 1 - np.log(2)]
     np.testing.assert_allclose(_escape_factor(ratios), expected, rtol=1e-11, atol=0)
+
+
+def test_coarse_photopeak_and_ssw_interpolation():
+    response = Response(Material("N", 1e-30 * u.um, database="mcmaster"), _make_detector("Ge", 0.5))
+    edges = [10, 20, 40, 80] * u.keV
+    output = [10, 40, 80] * u.keV
+    default = response.response_matrix(edges, output)
+    legacy = response.response_matrix(edges, output, ssw_compatible=True, fwhm=lambda e: 2 * u.keV)
+
+    # At 30 keV the photopeak and both Ge escape lines lie below 40 keV.
+    assert default.eloss_matrix.value[1, 1] == 0
+    np.testing.assert_allclose(legacy.eloss_matrix.value[1, 1], legacy.efficiency[1] / 7)
+    np.testing.assert_allclose(
+        legacy.pulse_height_matrix.value, legacy.pulse_shape @ legacy.eloss_matrix.value
+    )
+
+
+def test_gaussian_tails_enter_cropped_channels():
+    response = Response(Material("N", 1e-30 * u.um, database="mcmaster"), _make_detector("Ge", 0.5))
+    edges = [10, 11, 12, 13, 14] * u.keV
+    full = response.response_matrix(edges, fwhm=lambda e: 2 * u.keV)
+    crop = response.response_matrix(edges, edges[1:-1], fwhm=lambda e: 2 * u.keV)
+
+    # Recoil and escape energies are below the selected channels.
+    assert np.all(crop.eloss_matrix.value[:, [0, -1]] == 0)
+    assert np.all(crop.pulse_height_matrix.value[:, [0, -1]] > 0)
+    np.testing.assert_allclose(crop.pulse_height_matrix, full.pulse_height_matrix[1:-1])
+
+
+def test_ge_escape_peaks_at_deposited_energies():
+    from scipy.integrate import quad
+    from scipy.stats import norm
+
+    detector = _make_detector("Ge", 0.5)
+    response = Response(Material("N", 1e-30 * u.um, database="mcmaster"), detector)
+    edges = [10, 20, 40, 80] * u.keV
+    rm = response.response_matrix(edges, fwhm=lambda e: 0.1 * e)
+
+    # The 30 keV column has no Compton recoils above 10 keV. The two Ge
+    # escape peaks fall on opposite sides of the 20 keV channel boundary.
+    escape, lines = fluorescence_escape(30 * u.keV, detector)
+    deposits = np.r_[30, 30 - lines.to_value(u.keV)]
+    weights = np.r_[1 - escape.sum(), escape[0]]
+    total = rm.efficiency[1] / weights[0]
+    expected = [weights[2], weights[0] + weights[1], 0]
+    np.testing.assert_allclose(rm.eloss_matrix.value[:, 1], total * np.array(expected))
+    sigma = 0.1 * deposits / 2.36
+
+    def density(energy):
+        return weights @ norm.pdf(energy, loc=deposits, scale=sigma)
+
+    integrated = [
+        quad(density, lo, hi, epsabs=0)[0] for lo, hi in zip(edges.value[:-1], edges.value[1:])
+    ]
+    np.testing.assert_allclose(rm.pulse_height_matrix.value[:, 1], total * np.array(integrated))

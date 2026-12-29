@@ -491,6 +491,10 @@ class Response(object):
             ``fwhm(energy) -> fwhm``, the detector's energy resolution as a
             function of energy, taking and returning `astropy.units.Quantity`.
             A scalar return value applies the same FWHM to every channel.
+            By default, photopeaks and escape peaks use the FWHM at their
+            deposited energies, even outside the requested output range.
+            The unbroadened matrix bins each peak into its containing channel.
+            The broadened matrix integrates each Gaussian over the channel edges.
             If not given, no resolution broadening is applied
             (``pulse_height_matrix`` and ``smatrix`` will be `None`).
         theta : `astropy.units.Quantity`, optional
@@ -499,14 +503,15 @@ class Response(object):
             Detector geometric area. Default 1 cm2.
         ssw_compatible : `bool`, optional
             If `True`, use the legacy ``resp_calc.pro`` calculations, including the original
-            fluorescence logarithm, which can lose precision at at small ratios. The Compton
+            fluorescence logarithm, which can lose precision at small ratios. The Compton
             continuum uses geometric input bin centers instead of arithmetic centers.
             It uses ``klein.pro``'s cross-section, which has an extra factor
             of E'/E (see `roentgen.response.compton`); the last Compton output bin is
             oversized when the maximum electron energy is above the last channel edge; the
             window/filter transmission is not applied to the Compton continuum; and peaks of
             photons outside the output range spill into the neighbouring column or the first
-            output bin rather than being dropped. Default is `False`.
+            output bin. SSW interpolates peaks between channel centers before
+            applying Gaussian broadening. Default is `False`.
 
         Returns
         -------
@@ -515,7 +520,9 @@ class Response(object):
             ``smatrix`` in ct cm2 / (ph keV), so
             ``pulse_height_matrix @ (flux * np.diff(ein) * exposure)`` is counts
             per output bin for a flux density in ph / (keV s cm2).
-            ``efficiency`` and ``pulse_shape`` are dimensionless.
+            ``efficiency`` and ``pulse_shape`` are dimensionless. By default,
+            ``pulse_shape`` broadens only the binned Compton continuum.
+            Use ``pulse_height_matrix`` for the full broadened response.
 
         Raises
         ------

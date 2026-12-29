@@ -131,10 +131,14 @@ model and its distance (for a point source it falls as :math:`1/r^2`):
 Matching SSW with ``ssw_compatible``
 ------------------------------------
 
-``response_matrix`` corrects a issue in ``resp_calc.pro`` by default.
-Pass ``ssw_compatible=True`` to reproduce SSW instead, for
-example to check results against an existing SSW analysis. The two differ in
-four ways (see `roentgen.absorption.Response.response_matrix`):
+By default, each photopeak and escape peak falls in the channel containing
+its deposited energy. With detector resolution enabled, the response integrates
+a Gaussian centered at that energy over each channel. Even peaks outside the
+output range can contribute counts through their tails.
+
+Pass ``ssw_compatible=True`` to compare with an existing SSW analysis.
+The legacy calculation interpolates peaks between channel centers before
+broadening. Other differences include the following.
 
 * ``klein.pro`` has an extra factor of :math:`E'/E` in the Compton
   cross-section, which puts too little weight on large-angle scatters;
@@ -190,22 +194,12 @@ typical of a solar flare:
         ax_ratio.set_xlabel('Measured Energy [keV]')
     plt.show()
 
-Over most of the range the two agree to well under a percent, since the
-photopeak dominates and is the same in both. They differ at the two ends:
-
-* In the lowest channels SSW counts more. At 4.5 keV it is about ten times
-  the default for the hard spectrum, and about 35% higher for the solar-like
-  one. Most of this is the photopeaks of the photons above the output
-  range, which SSW places at the bottom of the output range instead of dropping
-  them (see the single photon response below), so it scales with the number of
-  photons above 100 keV and is far smaller for a steep spectrum. The effect is
-  large because the Be window has removed almost all the real counts at these
-  energies. The unattenuated Compton continuum adds a smaller excess on top,
-  from low energy photons that the window stops before they reach the detector.
-* In the last channel SSW counts about 35% more for the hard spectrum and 13%
-  more for the solar-like spectrum. The size and sign of the difference near
-  the upper boundary depend on the energy grids, since SSW redistributes
-  out-of-range peaks instead of dropping them.
+The differences are most visible near the boundaries. In the lowest channels,
+photons above the output range can contribute spurious counts in SSW. This
+effect is especially visible for the hard spectrum because the Be window
+suppresses the true low-energy counts. Near the upper edge, the default
+calculation includes Gaussian tails from peaks on both sides of the boundary.
+The size of the difference depends on the energy grid and detector resolution.
 
 The spilled photopeaks are clearer in the response to a single photon above the
 output range. The default has no photopeak for a 120 keV photon, only its
