@@ -455,3 +455,36 @@ def test_ge_escape_peaks_at_deposited_energies():
         quad(density, lo, hi, epsabs=0)[0] for lo, hi in zip(edges.value[:-1], edges.value[1:])
     ]
     np.testing.assert_allclose(rm.pulse_height_matrix.value[:, 1], total * np.array(integrated))
+
+
+@pytest.mark.parametrize(
+    ("mixture", "emitter", "line", "line_yield", "legacy"),
+    [
+        ({"I": 1, "Na": 99}, "I", 0, 0.882, 0.12349652054555363),
+        ({"I": 90, "Cs": 10}, "Cs", 0, 0.90, 0.07000492492857767),
+        ({"I": 90, "Cs": 10}, "I", 1, 0.882, 0.057061021027091624),
+        ({"Te": 1, "Cd": 99}, "Cd", 0, 0.84 * 53.2 / 185.8, 0.009208191360614867),
+        ({"Te": 1, "Cd": 99}, "Te", 4, 0.875 * 53.7 / 187.7, 0.007086579822682725),
+        ({"O": 30, "C": 20, "Xe": 50}, "Xe", 0, 0.90, 0.13014078668874082),
+    ],
+)
+def test_fluorescence_mixture_weights(mixture, emitter, line, line_yield, legacy):
+    detector = Material(mixture, 1 * u.cm, density=1 * u.g / u.cm**3, database="mcmaster")
+    energy = 60 * u.keV
+    default, lines = fluorescence_escape(energy, detector)
+    ssw, _ = fluorescence_escape(energy, detector, ssw_compatible=True)
+
+    # Use Material's independent mixture calculation at both energies.
+    pe = detector.photoelectric_mass_attenuation_coefficient
+    incident = pe(energy)
+    share = (
+        mixture[emitter]
+        / sum(mixture.values())
+        * detector._database.photoelectric(emitter, energy)
+        / incident
+    )
+    ratio = (incident / pe(lines[line])).value
+    expected = line_yield * share.value / 2 * (1 - np.log1p(ratio) / ratio)
+    np.testing.assert_allclose(default[0, line], expected, rtol=1e-12)
+    # Reference probabilities from the original fixed-weight implementation at 60 keV.
+    np.testing.assert_allclose(ssw[0, line], legacy, rtol=1e-12)

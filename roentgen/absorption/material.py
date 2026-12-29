@@ -502,8 +502,8 @@ class Response(object):
         area : `astropy.units.Quantity`, optional
             Detector geometric area. Default 1 cm2.
         ssw_compatible : `bool`, optional
-            If `True`, use the legacy ``resp_calc.pro`` calculations, including the original
-            fluorescence logarithm, which can lose precision at small ratios. The Compton
+            If `True`, use the legacy ``resp_calc.pro`` calculations, including the fixed
+            fluorescence mixture weights and and original logarithm. The Compton
             continuum uses geometric input bin centers instead of arithmetic centers.
             It uses ``klein.pro``'s cross-section, which has an extra factor
             of E'/E (see `roentgen.response.compton`); the last Compton output bin is

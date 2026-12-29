@@ -1,24 +1,16 @@
 """
 K-shell x-ray fluorescence escape from a detector.
 
-Port of SSW's ``fluorescence.pro``. Unlike photoelectric/Compton
-cross-sections (`roentgen.absorption.mcmaster`), K-shell fluorescence
-yields and branching ratios aren't derivable from the McMaster coefficient
-table they're empirical (Bambynek-type) values, and the reference
-implementation only tabulates them for six specific detector materials. This
-module ports those those constants and combination formulas as literal
-values, same limitation as as upstream: only Ge, Si, NaI, CsI, CdTe, and SXS
-(Xe/CO2) detectors are supported.
+The six supported detector types (Ge, Si, NaI, CsI, CdTe and SXS) uses
+line energies, fluorescence yields and branching ratios from SSW's
+``fluorescence.pro``. By default, each element's photoelectric coefficient
+is weight by its mass fraction in the detector. The same composition
+determines the emitting element's share of photoabsorption and the the ratio
+of incident to escape-line attenuation.
 
-Each detector-specific block below computes, for one or more K-shell escape
-lines, a "ratio" of the total photoelectric interaction probability at the
-the incident energy to that at the escape lines own energy. Only *relative*
-element weights matter for this ratio (any overall multiplicative scale
-factor applied identically to the numerator and denominator cancels out),
-which is why several combination formulas below don't bother normalising to
-a mass fraction the way ``det_xsec.pro`` documents them — they're kept
-exactly as SSW computes them, including one apparent copy/paste quirk in the
-CsI case (see below), for numerical equivalence with ``resp_calc.pro``.
+With ``ssw_compatible=True``, use the original fixed mixture weights,
+including the different CdTe weights for branching, attenuation and
+the shared CsI weight for escape-line attenuation.
 
 .. todo::
     Given ``roengen``'s additional line support `roentgen.lines`
@@ -150,16 +142,16 @@ def _si(energy_kev, theta_deg, photoelectric, ssw_compatible):
 
 
 def _nai(energy_kev, theta_deg, photoelectric, ssw_compatible):
-    pe_na = photoelectric("Na", energy_kev) * 23.0
-    pe_i = photoelectric("I", energy_kev) * 126.9
+    pe_na = photoelectric("Na", energy_kev, 23.0)
+    pe_i = photoelectric("I", energy_kev, 126.9)
     incident_weighted_pe = pe_na + pe_i
     iodine_fraction = pe_i / incident_weighted_pe
 
     escape_line_energy = [29.0]
     k_edge_energy = [33.2]
     escape_weighted_pe = [
-        photoelectric("Na", escape_line_energy)[0] * 23.0
-        + photoelectric("I", escape_line_energy)[0] * 126.9
+        photoelectric("Na", escape_line_energy, 23.0)[0]
+        + photoelectric("I", escape_line_energy, 126.9)[0]
     ]
 
     yield_weight = (0.882 * iodine_fraction)[:, None]
@@ -176,21 +168,20 @@ def _nai(energy_kev, theta_deg, photoelectric, ssw_compatible):
 
 
 def _csi(energy_kev, theta_deg, photoelectric, ssw_compatible):
-    pe_cs = photoelectric("Cs", energy_kev) * 132.9
-    pe_i = photoelectric("I", energy_kev) * 126.9
+    pe_cs = photoelectric("Cs", energy_kev, 132.9)
+    pe_i = photoelectric("I", energy_kev, 126.9)
     incident_weighted_pe = pe_cs + pe_i
     cesium_fraction = pe_cs / incident_weighted_pe
     iodine_fraction = pe_i / incident_weighted_pe
 
     escape_line_energy = [30.2, 29.0]
     k_edge_energy = [36.0, 33.2]
-    # NOTE: fluorescence.pro's CsI escape_weighted_pe uses the Cs weight
-    # (132.9) for *both* terms (`xsec(ke,55.,...)*132.9 + xsec(ke,53.,...)*132.9`),
-    # not 126.9 for the iodine term. Kept as-is for numerical equivalence.
-    escape_weighted_pe = [
-        132.9 * (photoelectric("Cs", [e])[0] + photoelectric("I", [e])[0])
-        for e in escape_line_energy
-    ]
+    escape_cs = photoelectric("Cs", escape_line_energy)
+    escape_i = photoelectric("I", escape_line_energy)
+    escape_weighted_pe = escape_cs + escape_i
+    if ssw_compatible:
+        # SSW applies the Cs weight to both terms after adding them.
+        escape_weighted_pe *= 132.9
 
     yield_weight = np.stack([0.90 * cesium_fraction, 0.882 * iodine_fraction], axis=1)
     return _finalise(
@@ -218,9 +209,9 @@ def _cdte(energy_kev, theta_deg, photoelectric, ssw_compatible):
     # per-line indexing instead , so CdTe fluorescence here will disagree with real
     # resp_calc.pro output whenever more than one photon energy is used.
 
-    # local branching fractions use one weight pair (186.6, 211.9)...
-    pe_cd_local = photoelectric("Cd", energy_kev) * 186.6
-    pe_te_local = photoelectric("Te", energy_kev) * 211.9
+    # Only SSW uses separate weights for branching and attenuation.
+    pe_cd_local = photoelectric("Cd", energy_kev, 186.6)
+    pe_te_local = photoelectric("Te", energy_kev, 211.9)
     local_total = pe_cd_local + pe_te_local
     cadmium_fraction = pe_cd_local / local_total
     tellurium_fraction = pe_te_local / local_total
@@ -233,13 +224,10 @@ def _cdte(energy_kev, theta_deg, photoelectric, ssw_compatible):
     escape_line_energy = [22.9841, 23.1736, 26.09, 26.684, 27.2, 27.47, 31.0, 31.7]
     k_edge_energy = [26.711] * 4 + [31.813] * 4
 
-    # ...while the total-interaction ratio (incident/escape weighted pe) uses
-    # det_xsec.pro's own CdTe combination, a *different* weight pair
-    # (112.4, 127.6). Both are ported verbatim from fluorescence.pro/det_xsec.pro.
     def cdte_mixture_pe(x):
-        return photoelectric("Cd", x) * 112.4 + photoelectric("Te", x) * 127.6
+        return photoelectric("Cd", x, 112.4) + photoelectric("Te", x, 127.6)
 
-    incident_weighted_pe = cdte_mixture_pe(energy_kev)
+    incident_weighted_pe = cdte_mixture_pe(energy_kev) if ssw_compatible else local_total
     escape_weighted_pe = cdte_mixture_pe(escape_line_energy)
 
     yield_weight = np.tile(np.concatenate([cd_line_weights, te_line_weights]), (energy_kev.size, 1))
@@ -258,18 +246,18 @@ def _cdte(energy_kev, theta_deg, photoelectric, ssw_compatible):
 
 
 def _sxs(energy_kev, theta_deg, photoelectric, ssw_compatible):
-    pe_xe = photoelectric("Xe", energy_kev) * 0.9 * 131.3
-    pe_c = photoelectric("C", energy_kev) * 0.1 * 12.0
-    pe_o = photoelectric("O", energy_kev) * 0.1 * 32.0
+    pe_xe = photoelectric("Xe", energy_kev, 0.9, 131.3)
+    pe_c = photoelectric("C", energy_kev, 0.1, 12.0)
+    pe_o = photoelectric("O", energy_kev, 0.1, 32.0)
     incident_weighted_pe = pe_xe + pe_c + pe_o
     xenon_fraction = pe_xe / incident_weighted_pe
 
     escape_line_energy = [29.6]
     k_edge_energy = [34.58]
     escape_weighted_pe = [
-        photoelectric("Xe", escape_line_energy)[0] * 0.9 * 131.3
-        + photoelectric("C", escape_line_energy)[0] * 0.1 * 12.0
-        + photoelectric("O", escape_line_energy)[0] * 0.1 * 32.0
+        photoelectric("Xe", escape_line_energy, 0.9, 131.3)[0]
+        + photoelectric("C", escape_line_energy, 0.1, 12.0)[0]
+        + photoelectric("O", escape_line_energy, 0.1, 32.0)[0]
     ]
 
     yield_weight = (0.90 * xenon_fraction)[:, None]
@@ -309,12 +297,13 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False)
         i.e. {Na, I}, CsI i.e. {Cs, I}, CdTe i.e. {Cd, Te}, or SXS i.e.
         {Xe, C, O}) — the same fixed set the reference implementation
         supports, since fluorescence yield data isn't tabulated elsewhere. The
-        detector's database supplies the photoelectric coefficients.
+        detector's database supplies the photoelectric coefficients, weighted
+        by the detector's normalised mass fractions.
     theta : `astropy.units.Quantity`, optional
         Angle of incidence from the detector normal. Default 0 deg.
     ssw_compatible : `bool`, optional
-        Use the original ``fluorescence.pro`` logarithm, which can lose
-        precision at at small attenuation ratios. Default is `False`.
+        Use the fixed mixture weights and logarithm from ``fluorescence.pro``.
+        The latter can lose precision at small attenuation ratios. Default is `False`.
 
     Returns
     -------
@@ -324,7 +313,11 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False)
     escape_line_energy : `astropy.units.Quantity`
         Escape line energies.
     """
-    symbols = frozenset(s.capitalize() for s in detector.list_symbols)
+    masses = {
+        symbol.capitalize(): fraction
+        for symbol, fraction in zip(detector.list_symbols, detector.fractional_masses)
+    }
+    symbols = frozenset(masses)
     name = SUPPORTED_DETECTORS.get(symbols)
     if name is None:
         supported = ", ".join(sorted(SUPPORTED_DETECTORS.values()))
@@ -335,9 +328,16 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False)
     theta_deg = theta.to_value(u.deg)
     energy_kev = np.atleast_1d(energy.to_value(u.keV)).astype(float)
 
-    def photoelectric(element, energy_kev):
+    def photoelectric(element, energy_kev, *ssw_weights):
+        """Weight each coefficient by the detector composition or the original SSW factors."""
         energy = u.Quantity(energy_kev, u.keV)
-        return detector._database.photoelectric(element, energy).to_value("cm2/g")
+        pe = detector._database.photoelectric(element, energy).to_value("cm2/g")
+        if not ssw_compatible:
+            return pe * masses[element]
+        # Preserve the order of multiplication in the SXS formula.
+        for weight in ssw_weights:
+            pe = pe * weight
+        return pe
 
     escape_probability, escape_line_energy = _DISPATCH[name](
         energy_kev, theta_deg, photoelectric, ssw_compatible

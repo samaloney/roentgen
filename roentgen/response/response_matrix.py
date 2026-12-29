@@ -213,8 +213,8 @@ def _compute_response_matrix(
         If `True` and ``eout`` isn't given, use a a linear (rather than log)
         output energy grid.
     ssw_compatible : `bool`, optional
-        If `True`, use the legacy ``resp_calc.pro`` calculations, including the original
-        fluorescence logarithm, which can lose precision at at small ratios. The Compton
+        If `True`, use the legacy ``resp_calc.pro`` calculations, including the fixed
+        fluorescence mixture weights and original logarithm. The Compton
         continuum uses geometric input bin centers instead of arithmetic centers.
         It uses ``klein.pro``'s cross-section, which has an extra factor
         of E'/E (see `roentgen.response.compton`); the last Compton output bin is
