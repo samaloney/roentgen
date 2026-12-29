@@ -29,6 +29,9 @@ your behalf. This also gives a slot for adding further sources later
 without another API change.
 """
 
+from numbers import Integral
+
+import roentgen
 from roentgen.absorption import mcmaster, xcom
 
 __all__ = [
@@ -104,6 +107,10 @@ class NISTDatabase(CrossSectionDatabase):
         # so importing MassAttenuationCoefficient at module scope would be circular.
         from roentgen.absorption.material import MassAttenuationCoefficient
 
+        if isinstance(element, Integral):
+            if element not in roentgen.elements["z"]:
+                raise ValueError(f"Unknown atomic number: {element}")
+            element = roentgen.elements.loc[element]["symbol"]
         return MassAttenuationCoefficient(element).func(energy)
 
 
