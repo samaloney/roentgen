@@ -37,11 +37,13 @@ without another API change.
 """
 
 import re
+from numbers import Integral
 
 import numpy as np
 
 import astropy.units as u
 
+import roentgen
 from roentgen.absorption import mcmaster, xcom
 from roentgen.lines import lines
 from roentgen.util import get_atomic_number
@@ -136,6 +138,10 @@ class NISTDatabase(CrossSectionDatabase):
         # so importing MassAttenuationCoefficient at module scope would be circular.
         from roentgen.absorption.material import MassAttenuationCoefficient
 
+        if isinstance(element, Integral):
+            if element not in roentgen.elements["z"]:
+                raise ValueError(f"Unknown atomic number: {element}")
+            element = roentgen.elements.loc[element]["symbol"]
         return MassAttenuationCoefficient(element).func(energy)
 
 

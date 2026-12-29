@@ -33,18 +33,18 @@ def test_k_fluorescence_yield_matches_fluorescence_pro(z, expected):
 )
 @pytest.mark.parametrize("database", ["mcmaster", "xcom"])
 def test_generic_matches_ported_constants(material, density, database):
-    # same physics as the hand ported blocks (which always read McMaster whatever the database
-    # is), so the total escape probability should agree up to the database difference
+    # Compare the generic model with the reference McMaster detector lines.
     kwargs = {} if density is None else {"density": density * u.g / u.cm**3}
     detector = Material(material, 1 * u.cm, database=database, **kwargs)
-    name = fluorescence.SUPPORTED_DETECTORS[
-        frozenset(s.capitalize() for s in detector.list_symbols)
-    ]
-    mcmaster = get_database("mcmaster")
-    ported, _ = fluorescence._DISPATCH[name](
-        _ENERGY, 0.0, lambda el, e: mcmaster.photoelectric(el, e * u.keV).to_value("cm2/g")
-    )
-    generic, _ = fluorescence._generic(_ENERGY, detector, 0.0)
+    reference = Material(material, 1 * u.cm, database="mcmaster", **kwargs)
+    ported, _ = fluorescence_escape(_ENERGY * u.keV, reference, ssw_compatible=True)
+    if database == "mcmaster" and "Na" in material:
+        # The generic model needs iodine attenuation at the 1.041 keV Na line,
+        # below the first iodine fit (1.072 keV). Public NaI uses the SSW lines.
+        with pytest.raises(ValueError, match="No McMaster photoelectric fit for z=53"):
+            fluorescence._generic(_ENERGY, detector, 0.0, ssw_compatible=False)
+        return
+    generic, _ = fluorescence._generic(_ENERGY, detector, 0.0, ssw_compatible=False)
     assert_allclose(generic.sum(axis=1), ported.sum(axis=1), rtol=0.1, atol=1e-4)
 
 

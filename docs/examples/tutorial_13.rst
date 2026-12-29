@@ -1,19 +1,22 @@
 Detector Response Matrices
 ===========================
-The examples so far use ``Material.transmission()``/``Material.absorption()``,
-which give a single number per energy: the fraction of photons absorbed.
-A real detector doesn't just absorb-or-not - a photon's energy can be
-lost. Some of the energy can escape as a Compton-scattered photon, or
-as K-shell fluorescence, and the electronics add their own resolution
-blurring. ``Response.response_matrix()`` models all of this: for a grid of
-input photon energies it returns the full probability of measuring each
-output (PHA channel) energy, not just whether the photon was absorbed.
+A detector can record less energy than an incident photon carries. For
+example, a scattered photon or a fluorescence photon can escape. Detector
+resolution also spreads the measured energies around each deposited energy.
+``Response.response_matrix()`` models these effects. Each column represents
+one incident photon energy bin and each row represents one measured channel.
 
-The detector's photoelectric/Compton split has to come from the McMaster
-cross-section data (``database="mcmaster"``, see the
-:doc:`user guide </guide/index>` for the ``Material`` class), and
-fluorescence escape is only tabulated for a handful of detector materials
-(Ge, Si, NaI, CsI, CdTe, SXS) -- see `roentgen.response.fluorescence`.
+Use ``database="mcmaster"``, ``"xcom"`` or the optional ``"xraylib"`` or
+``"xraydb"`` backends. The default ``"nist"`` tables provide only total
+attenuation. McMaster uses SSW fluorescence constants for Ge, Si, NaI,
+CsI, CdTe and SXS (Xe, C and O). Other detectors use the generic K-shell
+model described in `roentgen.response.fluorescence`.
+For mixtures, the values in the material dictionary are relative masses.
+
+Pass bin **edges** to ``response_matrix``. A grid of 513 edges gives 512
+bins. The calculation uses one representative photon energy per bin, so
+choose a fine grid near absorption edges and narrow spectral features.
+Output edges default to the input edges and may be a subset of them.
 
 .. plot::
     :context:
@@ -106,7 +109,7 @@ model and its distance (for a point source it falls as :math:`1/r^2`):
     :context: close-figs
     :include-source:
 
-    ein_center = np.sqrt(response_matrix.ein[:-1] * response_matrix.ein[1:])
+    ein_center = 0.5 * (response_matrix.ein[:-1] + response_matrix.ein[1:])
     distance = 2 * u.au
     flux = 40 * (ein_center / (10 * u.keV)) ** -3 * u.photon / (u.keV * u.s * u.cm**2) * (1 * u.au / distance) ** 2
     exposure = 60 * u.s
@@ -128,32 +131,91 @@ model and its distance (for a point source it falls as :math:`1/r^2`):
     ax.legend()
     plt.show()
 
+.. _response-model-limits:
+
+Current limits of the response model
+------------------------------------
+
+Two approximations affectt both modes. Keep these in mind when interpreting
+the response, especially on coarse girds or at high photon energies.
+
+**Compton continuum.** Each channel uses a sample of the recoil spectrum
+times the channel width. The normalization uses a separate grid starting at
+0.1 keV. Even with full recoil coverage, the summed probabilities can be
+too high or too low. The planned Compton integration update iwll integrate
+the scattering cross-section over the angles corresponding to each channel
+and normalize over the full anglar range, including zero recoil. A cropped
+grid should still omit probability outside its boundaries.
+
+**High-energy XCOM response.** Teh energy range of the attenuation tables
+extends beyond the the processes modfled here. Teh dtector calculation currently
+includes only photoelectric absorption and incoherent Compton csattering.
+Above the nuclear pair-production threshold (about 1.022 MeV), omitting
+pair production can change both the interaction probabliities and the
+spectrum. The planned XCOM updtae will include Rayleigh scattering as a
+loss, pair production, and and peaks from the escape of of one or both 511 keV
+annihilation photons. Nutil then, avoid using thsi response for quantitative
+predictions where thosse processes matter.
+
+.. _response-ssw-compatibility:
+
 Matching SSW with ``ssw_compatible``
 ------------------------------------
 
-``response_matrix`` corrects a issue in ``resp_calc.pro`` by default.
-Pass ``ssw_compatible=True`` to reproduce SSW instead, for
-example to check results against an existing SSW analysis. The two differ in
-four ways (see `roentgen.absorption.Response.response_matrix`):
+Use ``ssw_compatible=True`` to compare with historical SolarSoft (SSW)
+``resp_calc.pro`` results. The flag selects legacy calculations withuot
+changing the detector or window databases. For the closest comparison, use
+``database="mcmaster"`` for boh, with the original detector composition.
 
-* ``klein.pro`` has an extra factor of :math:`E'/E` in the Compton
-  cross-section, which puts too little weight on large-angle scatters;
-* the last Compton output bin is oversized when the maximum electron energy is
-  above the last output edge;
-* the window transmission is applied to the photopeak and escape peaks but not
-  to the Compton continuum;
-* the photopeak and escape peaks of photons outside the output range spill
-  into the neighbouring column (or the first output bin), rather than being
-  dropped.
+.. list-table:: How the response modes differ
+   :header-rows: 1
+   :widths: 23 38 39
 
-The last two are easiest to see with a hard spectrum, a window that blocks most
-low energy photons, and an output range that ends below the highest input
-energy. Here the input grid goes up to 150 keV but the output only to about 100 keV.
-Every output edge must coincide with an input edge, so we select the output
-edges from the input grid rather than generating an independent grid.
-The power law with photon index 1.5 is chosen for display purposes, it is much
-harder than most real sources, so is compared with one with an index of 4, more
-typical of a solar flare:
+   * - Calculation
+     - Default
+     - ``ssw_compatible=True``
+   * - Compton photon energy
+     - Arithmetic bin center, consistent with the interaction probability
+     - Geometric bin center for the continuum only
+   * - Klein–Nishina cross-section
+     - Standard scattering formula
+     - Extra factor of scattered to incident photon energy from ``klein.pro``
+   * - Last Compton channel
+     - Width limited by the upper output edge
+     - Width can extend to the maximum recoil energy beyond that edge
+   * - Window transmission
+     - Applied to all components
+     - Omitted from the Compton continuum
+   * - Fluorescence weighting
+     - Detector mass fractions at incident and escape energies
+     - Fixed proportions for the six SSW detector types with McMaster only
+   * - Fluorescence escape probability
+     - Stable logarithm and series expansion near zero
+     - Original logarithm, which can lose precision at small attenuation ratios
+   * - Unbroadened photopeaks and escape peaks
+     - Deposited in the containing channel, omitted outside the grid
+     - Split between channel centers, with possible spill into the first
+       channel or a neighboring column
+   * - Gaussian broadening
+     - Integrates each peak at its deposited energy, including tails entering
+       from outside the grid
+     - Applies the channel-center pulse-spread matrix to the binned response
+
+Both modes check for missing McMaster fits and and use teh correcf attenuation
+coefficient for each CdTe escape line. The latter fixes an indexing error in
+``fluorescence.pro``, so multi-energy CdTe results can differ from IDL even
+in compatibility mode.
+
+When you supply ``fwhm``, use ``pulse_height_matrix`` for the complete
+broadened response. In default mode, ``pulse_shape`` acts only on the binned
+Compton continuum. Multiplying it by ``eloss_matrix`` cannot gegerally
+recover the original paek positions or tails from outside teh grid.
+The legacy calculation uses ``pulse_shape @ eloss_matrix`` for all componenst.
+
+Teh following example illustrates the effects of windwo transmission and a
+restricted output range. The input grdi reaches 150 keV and the output grid
+endss near 100 keV. Comparnig photon indices of 1.5 and 4 shows how the
+number of potons abvoe the output range affects the two calculations.
 
 .. plot::
     :context: close-figs
@@ -162,7 +224,7 @@ typical of a solar flare:
     edges_out = edges[edges <= 100 * u.keV]
     rm_fixed = resp.response_matrix(edges, edges_out, fwhm=fwhm, area=area)
     rm_ssw = resp.response_matrix(edges, edges_out, fwhm=fwhm, area=area, ssw_compatible=True)
-    eout_center = np.sqrt(edges_out[:-1] * edges_out[1:])
+    eout_center = 0.5 * (edges_out[:-1] + edges_out[1:])
 
     fig, axes = plt.subplots(2, 2, sharex=True, height_ratios=[3, 1], figsize=(10, 5), layout='constrained')
     for (ax, ax_ratio), index, name in zip(axes.T, [1.5, 4], ['hard (display)', 'solar-like']):
@@ -190,22 +252,12 @@ typical of a solar flare:
         ax_ratio.set_xlabel('Measured Energy [keV]')
     plt.show()
 
-Over most of the range the two agree to well under a percent, since the
-photopeak dominates and is the same in both. They differ at the two ends:
-
-* In the lowest channels SSW counts more. At 4.5 keV it is about ten times
-  the default for the hard spectrum, and about 35% higher for the solar-like
-  one. Most of this is the photopeaks of the photons above the output
-  range, which SSW places at the bottom of the output range instead of dropping
-  them (see the single photon response below), so it scales with the number of
-  photons above 100 keV and is far smaller for a steep spectrum. The effect is
-  large because the Be window has removed almost all the real counts at these
-  energies. The unattenuated Compton continuum adds a smaller excess on top,
-  from low energy photons that the window stops before they reach the detector.
-* In the last channel SSW counts about 35% more for the hard spectrum and 13%
-  more for the solar-like spectrum. The size and sign of the difference near
-  the upper boundary depend on the energy grids, since SSW redistributes
-  out-of-range peaks instead of dropping them.
+The differences are most visible near the boundaries. In the lowest channels,
+photons above the output range can contribute spurious counts in SSW. This
+effect is especially visible for the hard spectrum because the Be window
+suppresses the true low-energy counts. Near the upper edge, the default
+calculation includes Gaussian tails from peaks on both sides of the boundary.
+The size of the difference depends on the energy grid and detector resolution.
 
 The spilled photopeaks are clearer in the response to a single photon above the
 output range. The default has no photopeak for a 120 keV photon, only its

@@ -470,15 +470,17 @@ class Response(object):
         K-shell fluorescence escape peaks, and (if ``fwhm`` is given)
         Gaussian resolution broadening.
 
-        ``self.detector`` must be a `Material` built with
-        ``database="mcmaster"`` or ``database="xcom"`` (a single element, or
-        a dict of elements) -- the photoelectric/Compton split this needs
-        isn't available from the default NIST-backed data. ``"mcmaster"``
-        matches ``resp_calc.pro`` exactly (valid 1-1000 keV); ``"xcom"`` uses
-        current NIST data over a wider range (1 keV-1e8 keV). Fluorescence
-        escape uses the constants from ``resp_calc.pro`` for Ge, Si, NaI, CsI, CdTe and SXS
-        (`roentgen.response.fluorescence.SUPPORTED_DETECTORS`) with ``database="mcmaster"``, and
-        otherwise a generic model using the database's own K-shell data.
+        The detector needs separate photoelectric and Compton coefficients.
+        Use ``"mcmaster"``, ``"xcom"``, ``"xraylib"`` or ``"xraydb"``.
+        McMaster detectors made of Ge, Si, NaI, CsI, CdTe or SXS use the
+        SSW fluorescence constants. Other detectors use the generic model
+        described in `roentgen.response.fluorescence`.
+
+        .. warning::
+            Compton channel probabilities use approximate sampling and can
+            sum incorrectly. The XCOM response omits Rayleigh losses and
+            pair production even where the tables cover these processes.
+            See :ref:`response-model-limits`.
 
         Parameters
         ----------
@@ -492,6 +494,11 @@ class Response(object):
         fwhm : callable, optional
             ``fwhm(energy) -> fwhm``, the detector's energy resolution as a
             function of energy, taking and returning `astropy.units.Quantity`.
+            A scalar return value applies the same FWHM to every channel.
+            By default, photopeaks and escape peaks use the FWHM at their
+            deposited energies, even outside the requested output range.
+            The unbroadened matrix bins each peak into its containing channel.
+            The broadened matrix integrates each Gaussian over the channel edges.
             If not given, no resolution broadening is applied
             (``pulse_height_matrix`` and ``smatrix`` will be `None`).
         theta : `astropy.units.Quantity`, optional
@@ -503,13 +510,10 @@ class Response(object):
             shape of the Compton continuum (see `roentgen.response.compton`),
             otherwise plain Klein-Nishina as in ``resp_calc.pro``. Default `False`.
         ssw_compatible : `bool`, optional
-            If `True`, reproduce ``resp_calc.pro`` exactly, including four known defects:
-            the Compton continuum uses ``klein.pro``'s cross-section, which has an extra factor
-            of E'/E (see `roentgen.response.compton`); the last Compton output bin is
-            oversized when the maximum electron energy is above the last channel edge; the
-            window/filter transmission is not applied to the Compton continuum; and peaks of
-            photons outside the output range spill into the neighbouring column or the first
-            output bin rather than being dropped. Default `False` corrects all four.
+            Use the legacy Compton, fluorescence and peak redistribution
+            calculations from ``resp_calc.pro``. The default (`False`) uses
+            the corrected calculations. See :ref:`response-ssw-compatibility`
+            for differences and the limits of IDL agreement.
 
         Returns
         -------
@@ -518,7 +522,9 @@ class Response(object):
             ``smatrix`` in ct cm2 / (ph keV), so
             ``pulse_height_matrix @ (flux * np.diff(ein) * exposure)`` is counts
             per output bin for a flux density in ph / (keV s cm2).
-            ``efficiency`` and ``pulse_shape`` are dimensionless.
+            ``efficiency`` and ``pulse_shape`` are dimensionless. By default,
+            ``pulse_shape`` broadens only the binned Compton continuum.
+            Use ``pulse_height_matrix`` for the full broadened response.
 
         Raises
         ------

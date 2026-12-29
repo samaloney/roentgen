@@ -1,36 +1,17 @@
-"""
-Detector response-matrix calculation a port of SSW's ``resp_calc.pro``.
+"""Detector response matrices based on SolarSoft's ``resp_calc.pro``.
 
-Builds the full energy-redistribution matrix for a detector: for a grid of
-input photon energies, the probability of a photon being measured in each
-output (PHA) energy bin, including the photopeak (photoelectric capture),
-single Compton-scatter escape, K-shell fluorescence escape peaks, and
-(optionally) Gaussian resolution broadening.
+The response combines photoelectric absorption, K-shell fluorescence
+escape and single Compton scattering, with optional Gaussian broadening.
+See :ref:`response-model-limits` and :ref:`response-ssw-compatibility`.
 
-Two divergences from ``resp_calc.pro``, both intentional and documented at
-the call sites that make them: window/filter attenuation reuses
-`~roentgen.absorption.material.Material.transmission`/`Stack.transmission`
-(whichever cross-section database the optical path `Material` was built
-with) rather than re-deriving it it from the McMaster data the way
-``xsec.pro``'s ``'AB'`` type does; and the CdTe fluorescence branch fixes a
-latent indexing bug in ``fluorescence.pro`` (see
-`roentgen.response.fluorescence`).
-
-Note this divergence isn't neutralised by building the window `Material`
-with ``database="xcom"``: although ``xsec.pro`` *can* compute its ``'AB'``
-type from XCOM data (via its ``use_xcom`` keyword), ``resp_calc.pro`` never
-sets that keyword -- its window attenuation (and everything else) is always
-McMaster-based. Only ``database="mcmaster"`` on the window actually matches
-``resp_calc.pro``'s real numbers; ``"xcom"`` is a third, independently
-different source, not an alternate match.
+In compatibility mode, window transmission uses the database selected
+for each optical element and CdTe escape attenuation uses per-line indexing.
+SSW uses McMaster coefficients for the window and can index the wrong CdTe
+line when calculating several photon energies at once.
 
 .. todo::
     Support arbitrary output grids by integrating the response within each
     input bin, using quadrature weights normalized to preserve the per-photon response.
-    At each quadrature point, broaden photopeaks and escape peaks at their true
-    deposited energies by integrating the Gaussian between output channel edges.
-    This avoids splitting peaks between output channel centers before broadening,
-    which can produce grid-dependent oscillations.
     Retain the existing calculation for ssw_compatible=True.
 
 """
@@ -45,7 +26,7 @@ from astropy.units import Quantity
 import roentgen
 from roentgen.response.compton import compton_scatter_matrix
 from roentgen.response.fluorescence import fluorescence_escape
-from roentgen.response.pulse_spread import pulse_spread_matrix
+from roentgen.response.pulse_spread import _broaden_peaks, pulse_spread_matrix
 from roentgen.util import get_atomic_number
 from roentgen.util.edges import edge_products, interp_linear_extrap
 
@@ -55,7 +36,13 @@ __all__ = ["ResponseMatrix"]
 @dataclass
 class ResponseMatrix:
     """
-    Responce Matrix and and related data
+    Detector response matrices and associated energy grids.
+
+    ``pulse_shape`` describes Gaussian broadening at output channel centers.
+    In default mode it acts on the binned Compton continuum only. Discrete
+    peaks are broadened at their deposited energies. Only SSW mode
+    guarantees ``pulse_height_matrix == pulse_shape @ eloss_matrix``
+    up to floating-point rounding.
     """
 
     # input photon energy bin edges, shape (n_photon + 1,)
@@ -82,37 +69,68 @@ def _edges_kev(value):
     return np.atleast_1d(value.to_value(u.keV)).astype(float)
 
 
-def _deposit(matrix, columns, position, amount, ssw_compatible, overwrite=False):
-    """Add ``amount`` at fractional output-bin ``position`` of each of ``columns`` of ``matrix``,
-    shared linearly between the two adjacent output bins.
+def _deposit_ssw(matrix, centers, energy, amount, overwrite=False):
+    """Deposit peaks using the channel interpolation and indexing of SSW.
 
-    ``resp_calc.pro`` does this on the flattened matrix, so a position beyond the last output bin
-    spills into the next column and one past the end of the matrix is clipped to the last
-    element. That is reproduced for ``ssw_compatible``. Otherwise, positions are clipped to the
-    the last output bin of their own column.
+    Parameters
+    ----------
+    matrix : `numpy.ndarray`
+        Dimensionless energy-loss probabilities of shape ``(n_output, n_photon)``.
+        Rows represent output channels and columns represent input photon bins.
+    centers : `numpy.ndarray`
+        Increasing output channel centers in keV, of length ``n_output``.
+    energy : `numpy.ndarray`
+        Deposited peak energies in keV, one per input photon bin.
+    amount : `numpy.ndarray`
+        Peak probabilities to distribute, one per input photon bin.
+    overwrite : `bool`, optional
+        If `True`, assign the weighted photopeak probabilities to the target
+        entries. If `False` (default), add escape peak probabilities to the
+        existing entries and skip peaks beyond the last flattened position.
+
+    Returns
+    -------
+    None
+        The target entries of ``matrix`` are updated in place.
+
+    Notes
+    -----
+    SSW's ``resp_calc.pro`` interpolates a fractional channel index from
+    ``centers``, clamps negative indices to zero and splits each peak
+    linearly between adjacent indices. In IDL's flattened array the output
+    channel varies fastest, so a peak above the last channel can spill into
+    the next photon column. Indices past the end of the array are clipped
+    to its last element after the escape peak selection.
     """
-    n_output_bins = matrix.shape[0]
-    if ssw_compatible:
-        flat_position = position + columns * n_output_bins
-        index_lo = np.floor(flat_position).astype(int)
-        weight_hi = flat_position - index_lo
-        last = matrix.size - 1
-        for index, weight in (
-            (np.minimum(index_lo, last), 1.0 - weight_hi),
-            (np.minimum(index_lo + 1, last), weight_hi),
-        ):
-            # IDL arrays are indexed with the output energy varying fastest
-            rows, cols = index % n_output_bins, index // n_output_bins
-            if overwrite:
-                matrix[rows, cols] = amount * weight
-            else:
-                matrix[rows, cols] += amount * weight
-        return
-    position = np.clip(position, 0.0, n_output_bins - 1.0)
-    row_lo = np.floor(position).astype(int)
-    weight_hi = position - row_lo
-    np.add.at(matrix, (row_lo, columns), amount * (1.0 - weight_hi))
-    np.add.at(matrix, (np.minimum(row_lo + 1, n_output_bins - 1), columns), amount * weight_hi)
+    n_output_bins, nflux = matrix.shape
+    position = np.maximum(interp_linear_extrap(energy, centers, np.arange(n_output_bins)), 0.0)
+    columns = np.arange(nflux)
+    if not overwrite:
+        # SSW drops escape peaks beyond the last element of the flattened matrix.
+        columns = np.flatnonzero(position + columns * n_output_bins <= matrix.size - 1)
+        position = position[columns]
+        amount = amount[columns]
+    flat_position = position + columns * n_output_bins
+    index_lo = np.floor(flat_position).astype(int)
+    weight_hi = flat_position - index_lo
+    last = matrix.size - 1
+    for index, weight in (
+        (np.minimum(index_lo, last), 1.0 - weight_hi),
+        (np.minimum(index_lo + 1, last), weight_hi),
+    ):
+        # IDL arrays are indexed with the output energy varying fastest
+        rows, cols = index % n_output_bins, index // n_output_bins
+        if overwrite:
+            matrix[rows, cols] = amount * weight
+        else:
+            matrix[rows, cols] += amount * weight
+
+
+def _deposit_peaks(matrix, edges, energy, amount):
+    """Bin discrete peaks in left-closed channels, including the final upper edge."""
+    columns = np.flatnonzero((energy >= edges[0]) & (energy <= edges[-1]))
+    rows = np.searchsorted(edges[1:-1], energy[columns], side="right")
+    matrix[rows, columns] += amount[columns]
 
 
 @u.quantity_input
@@ -145,7 +163,7 @@ def _compute_response_matrix(
     Gaussian resolution broadening.
 
     ``response.detector`` must be an `~roentgen.absorption.material.Material`
-    built with ``database="mcmaster"`` or ``database="xcom"`` (a single
+    built with McMaster, XCOM, xraylib or xraydb (a single
     element, or a dict of elements), the photoelectric/Compton split this
     needs isn't available from the default NIST-backed data.
 
@@ -187,13 +205,10 @@ def _compute_response_matrix(
         Compton continuum shape (see `roentgen.response.compton`), otherwise
         plain Klein-Nishina as in ``resp_calc.pro``.
     ssw_compatible : `bool`, optional
-        If `True`, reproduce ``resp_calc.pro`` exactly, including four potenail issues:
-        the Compton continuum uses ``klein.pro``'s cross-section, which has an extra factor
-        of E'/E (see `roentgen.response.compton`); the last Compton output bin is
-        oversized when the maximum electron energy is above the last channel edge; the
-        window/filter transmission is not applied to the Compton continuum; and peaks of
-        photons outside the output range spill into the neighbouring column or the first
-        output bin rather than being dropped. Default `False` corrects all four.
+        Use the legacy Compton, fluorescence and peak redistribution
+        calculations from ``resp_calc.pro``. The default (`False`) uses
+        the corrected calculations. See :ref:`response-ssw-compatibility`
+        for differences and the limits of IDL agreement.
 
     Returns
     -------
@@ -242,24 +257,10 @@ def _compute_response_matrix(
     eout_bins = edge_products(eout_edges)
     eout_center, eout_width = eout_bins.mean, eout_bins.width
     n_output_bins = eout_width.size
-    output_bin_index = np.arange(n_output_bins, dtype=float)
-
     eloss_matrix = np.zeros((n_output_bins, nflux))
-
-    # A peak outside the output range isn't recorded, whether above the last edge or below the
-    # first (energy can't be gained). resp_calc.pro instead spills the former into the next
-    # column and puts the latter in the first output bin.
-    peak_position = np.maximum(interp_linear_extrap(ein_center, eout_center, output_bin_index), 0.0)
-    bottom_edge, top_edge = eout_bins.edges_2[0, 0], eout_bins.edges_2[1, -1]
-
-    def in_output_range(energy):
-        return (
-            np.ones(np.shape(energy), dtype=bool)
-            if ssw_compatible
-            else ((energy >= bottom_edge) & (energy <= top_edge))
-        )
-
-    in_range = in_output_range(ein_center)
+    if not nosigma and fwhm is None:
+        raise ValueError("fwhm must be given unless nosigma=True")
+    broadened = None if nosigma or ssw_compatible else np.zeros_like(eloss_matrix)
 
     ein_center_quantity = u.Quantity(ein_center, u.keV)
     photoelectric_coefficient = detector.photoelectric_linear_attenuation_coefficient(
@@ -287,7 +288,7 @@ def _compute_response_matrix(
         compton_probability = compton_probability * window_transmission
 
     fluorescence_probability, fluorescence_energy = fluorescence_escape(
-        ein_center_quantity, detector, theta=theta
+        ein_center_quantity, detector, theta=theta, ssw_compatible=ssw_compatible
     )
     fluorescence_energy = fluorescence_energy.to_value(u.keV)
     n_fluorescence_lines = fluorescence_energy.size
@@ -297,35 +298,21 @@ def _compute_response_matrix(
         (1.0 - total_fluorescence_probability) * window_transmission * photoelectric_probability
     )
 
-    columns = np.flatnonzero(in_range)
-    _deposit(
-        eloss_matrix,
-        columns,
-        peak_position[columns],
-        efficiency[columns],
-        ssw_compatible,
-        overwrite=True,
-    )
+    def add_peak(energy, amount, *, photopeak=False):
+        if ssw_compatible:
+            _deposit_ssw(eloss_matrix, eout_center, energy, amount, overwrite=photopeak)
+            return
+        _deposit_peaks(eloss_matrix, eout_edges, energy, amount)
+        if broadened is not None:
+            _broaden_peaks(broadened, eout_edges, energy, amount, fwhm)
 
-    # Fluorescene escape peaks
+    add_peak(ein_center, efficiency, photopeak=True)
     for line in range(n_fluorescence_lines):
         escape_energy = ein_center - fluorescence_energy[line]
-        escape_position = np.maximum(
-            interp_linear_extrap(escape_energy, eout_center, output_bin_index), 0.0
-        )
-        if ssw_compatible:
-            flat_index = escape_position + np.arange(nflux) * n_output_bins
-            valid = np.flatnonzero(flat_index <= nflux * n_output_bins - 1)
-        else:
-            valid = np.flatnonzero(in_output_range(escape_energy))
-        if valid.size == 0:
-            continue
         escape_contribution = (
-            fluorescence_probability[valid, line]
-            * efficiency[valid]
-            / (1.0 - total_fluorescence_probability[valid])
+            fluorescence_probability[:, line] * efficiency / (1.0 - total_fluorescence_probability)
         )
-        _deposit(eloss_matrix, valid, escape_position[valid], escape_contribution, ssw_compatible)
+        add_peak(escape_energy, escape_contribution)
 
     # Compton-scatter continuum
     # number of atoms per gram of each element, the weights S(q,Z) is averaged with
@@ -336,7 +323,7 @@ def _compute_response_matrix(
             z: fraction / roentgen.elements.loc[z]["atomic mass"].value
             for z, fraction in zip(zs, detector.fractional_masses)
         }
-    eloss_matrix = eloss_matrix + compton_scatter_matrix(
+    continuum = compton_scatter_matrix(
         u.Quantity(eout_edges, u.keV),
         u.Quantity(ein_edges, u.keV),
         compton_probability,
@@ -344,15 +331,17 @@ def _compute_response_matrix(
         exact=not ssw_compatible,
     )
 
-    # Resolution brodening
+    eloss_matrix += continuum
+
     # projected detector area, converting photons per cm2 to counts
     drm_scale = area.to(u.cm**2) * cos_theta * u.ct / u.photon
     pulse_height_matrix = smatrix = pulse_shape = None
     if not nosigma:
-        if fwhm is None:
-            raise ValueError("fwhm must be given unless nosigma=True")
         pulse_shape = pulse_spread_matrix(u.Quantity(eout_edges, u.keV), fwhm)
-        pulse_height_matrix = (pulse_shape @ eloss_matrix) * drm_scale
+        if ssw_compatible:
+            pulse_height_matrix = (pulse_shape @ eloss_matrix) * drm_scale
+        else:
+            pulse_height_matrix = (broadened + pulse_shape @ continuum) * drm_scale
         smatrix = pulse_height_matrix / u.Quantity(eout_width, u.keV)[:, None]
 
     eloss_matrix = eloss_matrix * drm_scale

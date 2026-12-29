@@ -8,6 +8,7 @@ import astropy.units as u
 
 from roentgen.absorption.material import Material, Response, Stack
 from roentgen.response import compton
+from roentgen.response.fluorescence import _escape_factor, fluorescence_escape
 from roentgen.util import get_element_symbol, get_material_density
 
 _SSW_TEST_DIR = Path(__file__).parent / "data" / "resp_calc_sswidl"
@@ -339,3 +340,159 @@ def test_response_matrix_accepts_aligned_output_edges_in_other_units(selection, 
 
     assert rm.eloss_matrix.shape == (edges_out.size - 1, edges_in.size - 1)
     np.testing.assert_allclose(rm.eout.to_value(u.keV), edges_in[selection].value)
+
+
+@pytest.mark.parametrize("ssw_compatible", [False, True])
+def test_scalar_fwhm_matches_constant_array(ssw_compatible):
+    response = Response(
+        Material("Be", 1 * u.mm, database="mcmaster"),
+        Material("Si", 500 * u.micron, database="mcmaster"),
+    )
+    edges = [10, 11, 12, 13] * u.keV
+    scalar = response.response_matrix(
+        edges, fwhm=lambda energy: 500 * u.eV, ssw_compatible=ssw_compatible
+    )
+    vector = response.response_matrix(
+        edges, fwhm=lambda energy: np.full(energy.shape, 0.5) * u.keV, ssw_compatible=ssw_compatible
+    )
+    np.testing.assert_allclose(scalar.pulse_height_matrix, vector.pulse_height_matrix)
+
+
+def test_single_output_channel():
+    response = Response(
+        Material("Be", 1 * u.mm, database="mcmaster"),
+        Material("Si", 500 * u.micron, database="mcmaster"),
+    )
+    rm = response.response_matrix([10, 15, 20] * u.keV, [10, 20] * u.keV)
+    assert rm.eloss_matrix.shape == (1, 2)
+    assert np.all(rm.eloss_matrix.value > 0)
+
+
+def test_compton_input_bin_centers():
+    edges = [1, 5, 50] * u.keV
+    probability = np.array([0.0, 1.0])
+    default = compton.compton_scatter_matrix(edges, edges, probability)
+    legacy = compton.compton_scatter_matrix(edges, edges, probability, exact=False)
+
+    # Both 5–50 and 25–30 keV have the same arithmetic center (27.5 keV).
+    narrow = compton.compton_scatter_matrix(edges, [25, 30] * u.keV, np.array([1.0]))
+    np.testing.assert_allclose(default[:, 1], narrow[:, 0])
+    assert default[0, 1] > 0
+    # At the geometric center (15.81 keV), even backscatter deposits less than 1 keV.
+    np.testing.assert_array_equal(legacy[:, 1], 0.0)
+
+
+def test_ge_escape_at_small_attenuation_ratio(monkeypatch):
+    detector = Material("Ge", 1 * u.cm, database="xcom")
+    # Isolate the original Ge line from the generic model's expanded line list.
+    # Keep the real XCOM attenuation coefficients at both energies.
+    monkeypatch.setattr(
+        detector._database,
+        "k_shell",
+        lambda symbol: (11.1 * u.keV, 0.471, [9.87] * u.keV, np.array([1.0])),
+    )
+    energy = 10 * u.GeV
+    pe = detector.photoelectric_mass_attenuation_coefficient
+    ratio = (pe(energy) / pe(9.87 * u.keV)).value
+
+    default, _ = fluorescence_escape(energy, detector)
+    legacy, _ = fluorescence_escape(energy, detector, ssw_compatible=True)
+
+    # At this energy the leading term is accurate to better than one part per billion.
+    np.testing.assert_allclose(default[0, 0], 0.471 * ratio / 4, rtol=1e-9, atol=0)
+    expected_ssw = 0.471 / 2 * (1 - (1 / ratio) * np.log(1 + ratio))
+    assert legacy[0, 0] == expected_ssw
+
+
+def test_escape_factor_near_zero():
+    ratios = np.array([0.0, 1e-18, 1e-5, 1e-4, 1.0])
+    expected = [0.0, 5e-19, 4.999966666916665e-6, 4.999666691664667e-5, 1 - np.log(2)]
+    np.testing.assert_allclose(_escape_factor(ratios), expected, rtol=1e-11, atol=0)
+
+
+def test_coarse_photopeak_and_ssw_interpolation():
+    response = Response(Material("N", 1e-30 * u.um, database="mcmaster"), _make_detector("Ge", 0.5))
+    edges = [10, 20, 40, 80] * u.keV
+    output = [10, 40, 80] * u.keV
+    default = response.response_matrix(edges, output)
+    legacy = response.response_matrix(edges, output, ssw_compatible=True, fwhm=lambda e: 2 * u.keV)
+
+    # At 30 keV the photopeak and both Ge escape lines lie below 40 keV.
+    assert default.eloss_matrix.value[1, 1] == 0
+    np.testing.assert_allclose(legacy.eloss_matrix.value[1, 1], legacy.efficiency[1] / 7)
+    np.testing.assert_allclose(
+        legacy.pulse_height_matrix.value, legacy.pulse_shape @ legacy.eloss_matrix.value
+    )
+
+
+def test_gaussian_tails_enter_cropped_channels():
+    response = Response(Material("N", 1e-30 * u.um, database="mcmaster"), _make_detector("Ge", 0.5))
+    edges = [10, 11, 12, 13, 14] * u.keV
+    full = response.response_matrix(edges, fwhm=lambda e: 2 * u.keV)
+    crop = response.response_matrix(edges, edges[1:-1], fwhm=lambda e: 2 * u.keV)
+
+    # Recoil and escape energies are below the selected channels.
+    assert np.all(crop.eloss_matrix.value[:, [0, -1]] == 0)
+    assert np.all(crop.pulse_height_matrix.value[:, [0, -1]] > 0)
+    np.testing.assert_allclose(crop.pulse_height_matrix, full.pulse_height_matrix[1:-1])
+
+
+def test_ge_escape_peaks_at_deposited_energies():
+    from scipy.integrate import quad
+    from scipy.stats import norm
+
+    detector = _make_detector("Ge", 0.5)
+    response = Response(Material("N", 1e-30 * u.um, database="mcmaster"), detector)
+    edges = [10, 20, 40, 80] * u.keV
+    rm = response.response_matrix(edges, fwhm=lambda e: 0.1 * e)
+
+    # The 30 keV column has no Compton recoils above 10 keV. The two Ge
+    # escape peaks fall on opposite sides of the 20 keV channel boundary.
+    escape, lines = fluorescence_escape(30 * u.keV, detector)
+    deposits = np.r_[30, 30 - lines.to_value(u.keV)]
+    weights = np.r_[1 - escape.sum(), escape[0]]
+    total = rm.efficiency[1] / weights[0]
+    expected = [weights[2], weights[0] + weights[1], 0]
+    np.testing.assert_allclose(rm.eloss_matrix.value[:, 1], total * np.array(expected))
+    sigma = 0.1 * deposits / 2.36
+
+    def density(energy):
+        return weights @ norm.pdf(energy, loc=deposits, scale=sigma)
+
+    integrated = [
+        quad(density, lo, hi, epsabs=0)[0] for lo, hi in zip(edges.value[:-1], edges.value[1:])
+    ]
+    np.testing.assert_allclose(rm.pulse_height_matrix.value[:, 1], total * np.array(integrated))
+
+
+@pytest.mark.parametrize(
+    ("mixture", "emitter", "line", "line_yield", "legacy"),
+    [
+        ({"I": 1, "Na": 99}, "I", 0, 0.882, 0.12349652054555363),
+        ({"I": 90, "Cs": 10}, "Cs", 0, 0.90, 0.07000492492857767),
+        ({"I": 90, "Cs": 10}, "I", 1, 0.882, 0.057061021027091624),
+        ({"Te": 1, "Cd": 99}, "Cd", 0, 0.84 * 53.2 / 185.8, 0.009208191360614867),
+        ({"Te": 1, "Cd": 99}, "Te", 4, 0.875 * 53.7 / 187.7, 0.007086579822682725),
+        ({"O": 30, "C": 20, "Xe": 50}, "Xe", 0, 0.90, 0.13014078668874082),
+    ],
+)
+def test_fluorescence_mixture_weights(mixture, emitter, line, line_yield, legacy):
+    detector = Material(mixture, 1 * u.cm, density=1 * u.g / u.cm**3, database="mcmaster")
+    energy = 60 * u.keV
+    default, lines = fluorescence_escape(energy, detector)
+    ssw, _ = fluorescence_escape(energy, detector, ssw_compatible=True)
+
+    # Use Material's independent mixture calculation at both energies.
+    pe = detector.photoelectric_mass_attenuation_coefficient
+    incident = pe(energy)
+    share = (
+        mixture[emitter]
+        / sum(mixture.values())
+        * detector._database.photoelectric(emitter, energy)
+        / incident
+    )
+    ratio = (incident / pe(lines[line])).value
+    expected = line_yield * share.value / 2 * (1 - np.log1p(ratio) / ratio)
+    np.testing.assert_allclose(default[0, line], expected, rtol=1e-12)
+    # Reference probabilities from the original fixed-weight implementation at 60 keV.
+    np.testing.assert_allclose(ssw[0, line], legacy, rtol=1e-12)
