@@ -498,13 +498,14 @@ class Response(object):
         area : `astropy.units.Quantity`, optional
             Detector geometric area. Default 1 cm2.
         ssw_compatible : `bool`, optional
-            If `True`, reproduce ``resp_calc.pro`` exactly, including four known defects:
+            If `True`, use the legacy ``resp_calc.pro`` calculations, including the original
+            fluorescence logarithm, which can lose precision at small ratios. In addition,
             the Compton continuum uses ``klein.pro``'s cross-section, which has an extra factor
             of E'/E (see `roentgen.response.compton`); the last Compton output bin is
             oversized when the maximum electron energy is above the last channel edge; the
             window/filter transmission is not applied to the Compton continuum; and peaks of
             photons outside the output range spill into the neighbouring column or the first
-            output bin rather than being dropped. Default `False` corrects all four.
+            output bin rather than being dropped. Default is `False`.
 
         Returns
         -------

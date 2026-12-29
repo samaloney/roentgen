@@ -180,13 +180,14 @@ def _compute_response_matrix(
         If `True` and ``eout`` isn't given, use a a linear (rather than log)
         output energy grid.
     ssw_compatible : `bool`, optional
-        If `True`, reproduce ``resp_calc.pro`` exactly, including four potenail issues:
+        If `True`, use the legacy ``resp_calc.pro`` calculations, including the original
+        fluorescence logarithm, which can lose precision at at small ratios. In addition,
         the Compton continuum uses ``klein.pro``'s cross-section, which has an extra factor
         of E'/E (see `roentgen.response.compton`); the last Compton output bin is
         oversized when the maximum electron energy is above the last channel edge; the
         window/filter transmission is not applied to the Compton continuum; and peaks of
         photons outside the output range spill into the neighbouring column or the first
-        output bin rather than being dropped. Default `False` corrects all four.
+        output bin rather than being dropped. Default is `False`.
 
     Returns
     -------
@@ -282,7 +283,7 @@ def _compute_response_matrix(
         compton_probability = compton_probability * window_transmission
 
     fluorescence_probability, fluorescence_energy = fluorescence_escape(
-        ein_center_quantity, detector, theta=theta
+        ein_center_quantity, detector, theta=theta, ssw_compatible=ssw_compatible
     )
     fluorescence_energy = fluorescence_energy.to_value(u.keV)
     n_fluorescence_lines = fluorescence_energy.size

@@ -47,6 +47,45 @@ SUPPORTED_DETECTORS = {
 }
 
 
+def _escape_factor(ratio):
+    r"""Calculate the attenuation factor for fluorescence escape.
+
+    Parameters
+    ----------
+    ratio : `numpy.ndarray`
+        Nonnegative, dimension ratios of the photoelectric attenuation
+        coefficient at each incident energy to the escape line
+        energy, divided by the cosine of the incidence angle.
+
+    Returns
+    -------
+    factor : `numpy.ndarray`
+        Dimensionless values of :math:`1 - \ln(1 + r) / r` with the same
+        shape as ``ratio``. The limiting value at :math:`r = 0` is zero.
+
+    Notes
+    -----
+    For :math:`r < 10^{-4}`, use the Taylor expansion to avoid cancellation
+    when subtracting two nearly equal numbers and division by zero at the
+    origin.
+
+    .. math::
+
+        1 - \frac{\ln(1 + r)}{r}
+        = \frac{r}{2} - \frac{r^2}{3} + \frac{r^3}{4} + O(r^4).
+
+    For larger ratios, evaluate the logarithm with `numpy.log1p`.
+    """
+    small = ratio < 1e-4
+    factor = np.empty_like(ratio, dtype=float)
+    # The series also gives the limiting value at r = 0.
+    r = ratio[small]
+    factor[small] = r * (0.5 - r * (1 / 3 - r / 4))
+    r = ratio[~small]
+    factor[~small] = 1.0 - np.log1p(r) / r
+    return factor
+
+
 def _finalise(
     energy_kev,
     incident_weighted_pe,
@@ -55,6 +94,7 @@ def _finalise(
     k_edge_energy,
     escape_line_energy,
     theta_deg,
+    ssw_compatible,
 ):
     """Shared tail of fluorescence.pro: build escape_probability[num, n_lines]
     from the per-line total-interaction ratio and yield weight, zeroing lines
@@ -64,14 +104,16 @@ def _finalise(
     escape_probability = np.zeros((energy_kev.size, n_escape_lines))
     for line in range(n_escape_lines):
         ratio = (incident_weighted_pe / cos_theta) / escape_weighted_pe[line]
-        escape_probability[:, line] = (
-            yield_weight[:, line] / 2.0 * (1.0 - (1.0 / ratio) * np.log(1.0 + ratio))
-        )
+        if ssw_compatible:
+            factor = 1.0 - (1.0 / ratio) * np.log(1.0 + ratio)
+        else:
+            factor = _escape_factor(ratio)
+        escape_probability[:, line] = yield_weight[:, line] / 2.0 * factor
         escape_probability[energy_kev < k_edge_energy[line], line] = 0.0
     return escape_probability, np.asarray(escape_line_energy, dtype=float)
 
 
-def _ge(energy_kev, theta_deg, photoelectric):
+def _ge(energy_kev, theta_deg, photoelectric, ssw_compatible):
     incident_weighted_pe = photoelectric("Ge", energy_kev)
     escape_line_energy = [9.87, 10.98]
     k_edge_energy = [11.1, 11.1]
@@ -85,10 +127,11 @@ def _ge(energy_kev, theta_deg, photoelectric):
         k_edge_energy,
         escape_line_energy,
         theta_deg,
+        ssw_compatible,
     )
 
 
-def _si(energy_kev, theta_deg, photoelectric):
+def _si(energy_kev, theta_deg, photoelectric, ssw_compatible):
     incident_weighted_pe = photoelectric("Si", energy_kev)
     escape_line_energy = [1.839 - 0.118]
     k_edge_energy = [1.839]
@@ -102,10 +145,11 @@ def _si(energy_kev, theta_deg, photoelectric):
         k_edge_energy,
         escape_line_energy,
         theta_deg,
+        ssw_compatible,
     )
 
 
-def _nai(energy_kev, theta_deg, photoelectric):
+def _nai(energy_kev, theta_deg, photoelectric, ssw_compatible):
     pe_na = photoelectric("Na", energy_kev) * 23.0
     pe_i = photoelectric("I", energy_kev) * 126.9
     incident_weighted_pe = pe_na + pe_i
@@ -127,10 +171,11 @@ def _nai(energy_kev, theta_deg, photoelectric):
         k_edge_energy,
         escape_line_energy,
         theta_deg,
+        ssw_compatible,
     )
 
 
-def _csi(energy_kev, theta_deg, photoelectric):
+def _csi(energy_kev, theta_deg, photoelectric, ssw_compatible):
     pe_cs = photoelectric("Cs", energy_kev) * 132.9
     pe_i = photoelectric("I", energy_kev) * 126.9
     incident_weighted_pe = pe_cs + pe_i
@@ -156,10 +201,11 @@ def _csi(energy_kev, theta_deg, photoelectric):
         k_edge_energy,
         escape_line_energy,
         theta_deg,
+        ssw_compatible,
     )
 
 
-def _cdte(energy_kev, theta_deg, photoelectric):
+def _cdte(energy_kev, theta_deg, photoelectric, ssw_compatible):
     # NOTE: fluorescence.pro's CdTe branch broadcasts mu0/mu1 to (num, 8)
     # arrays and then indexes them in the shared kp loop with a bare scalar
     # `mu0[i]`.
@@ -207,10 +253,11 @@ def _cdte(energy_kev, theta_deg, photoelectric):
         k_edge_energy,
         escape_line_energy,
         theta_deg,
+        ssw_compatible,
     )
 
 
-def _sxs(energy_kev, theta_deg, photoelectric):
+def _sxs(energy_kev, theta_deg, photoelectric, ssw_compatible):
     pe_xe = photoelectric("Xe", energy_kev) * 0.9 * 131.3
     pe_c = photoelectric("C", energy_kev) * 0.1 * 12.0
     pe_o = photoelectric("O", energy_kev) * 0.1 * 32.0
@@ -234,6 +281,7 @@ def _sxs(energy_kev, theta_deg, photoelectric):
         k_edge_energy,
         escape_line_energy,
         theta_deg,
+        ssw_compatible,
     )
 
 
@@ -247,7 +295,7 @@ _DISPATCH = {
 }
 
 
-def fluorescence_escape(energy, detector, theta=0 * u.deg):
+def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False):
     """
     K-shell fluorescence escape probabilities and energies for a detector.
 
@@ -264,6 +312,9 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg):
         detector's database supplies the photoelectric coefficients.
     theta : `astropy.units.Quantity`, optional
         Angle of incidence from the detector normal. Default 0 deg.
+    ssw_compatible : `bool`, optional
+        Use the original ``fluorescence.pro`` logarithm, which can lose
+        precision at at small attenuation ratios. Default is `False`.
 
     Returns
     -------
@@ -288,5 +339,7 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg):
         energy = u.Quantity(energy_kev, u.keV)
         return detector._database.photoelectric(element, energy).to_value("cm2/g")
 
-    escape_probability, escape_line_energy = _DISPATCH[name](energy_kev, theta_deg, photoelectric)
+    escape_probability, escape_line_energy = _DISPATCH[name](
+        energy_kev, theta_deg, photoelectric, ssw_compatible
+    )
     return escape_probability, u.Quantity(escape_line_energy, u.keV)

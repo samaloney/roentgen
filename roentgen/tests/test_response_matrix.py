@@ -8,6 +8,7 @@ import astropy.units as u
 
 from roentgen.absorption.material import Material, Response, Stack
 from roentgen.response import compton
+from roentgen.response.fluorescence import _escape_factor, fluorescence_escape
 from roentgen.util import get_element_symbol, get_material_density
 
 _SSW_TEST_DIR = Path(__file__).parent / "data" / "resp_calc_sswidl"
@@ -364,3 +365,24 @@ def test_single_output_channel():
     rm = response.response_matrix([10, 15, 20] * u.keV, [10, 20] * u.keV)
     assert rm.eloss_matrix.shape == (1, 2)
     assert np.all(rm.eloss_matrix.value > 0)
+
+
+def test_ge_escape_at_small_attenuation_ratio():
+    detector = Material("Ge", 1 * u.cm, database="xcom")
+    energy = 10 * u.GeV
+    pe = detector.photoelectric_mass_attenuation_coefficient
+    ratio = (pe(energy) / pe(9.87 * u.keV)).value
+
+    default, _ = fluorescence_escape(energy, detector)
+    legacy, _ = fluorescence_escape(energy, detector, ssw_compatible=True)
+
+    # At this energy the leading term is accurate to better than one part per billion.
+    np.testing.assert_allclose(default[0, 0], 0.471 * ratio / 4, rtol=1e-9, atol=0)
+    expected_ssw = 0.471 / 2 * (1 - (1 / ratio) * np.log(1 + ratio))
+    assert legacy[0, 0] == expected_ssw
+
+
+def test_escape_factor_near_zero():
+    ratios = np.array([0.0, 1e-18, 1e-5, 1e-4, 1.0])
+    expected = [0.0, 5e-19, 4.999966666916665e-6, 4.999666691664667e-5, 1 - np.log(2)]
+    np.testing.assert_allclose(_escape_factor(ratios), expected, rtol=1e-11, atol=0)
