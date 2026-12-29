@@ -6,9 +6,10 @@ from numpy.testing import assert_allclose
 import astropy.units as u
 
 from roentgen.absorption.material import Material, Response
-from roentgen.response.compton import _ELECTRON_REST_ENERGY
+from roentgen.response.compton import _ELECTRON_REST_ENERGY, _HC_KEV_ANGSTROM
 from roentgen.response.compton import _compton_max_electron_energy as compton_max_electron_energy
 from roentgen.response.compton import _klein as klein
+from roentgen.response.compton import _load_scattering_function_table
 from roentgen.response.compton import compton_scatter_matrix, incoherent_scattering_function
 
 ENERGY = 30.0
@@ -158,6 +159,7 @@ def _compton_column(energy, elements=None):
     return column[:, 0], edges
 
 
+@pytest.mark.filterwarnings("error::scipy.integrate.IntegrationWarning")
 @pytest.mark.parametrize("elements", [None, {26: 1.0}, {31: 0.5, 33: 0.5}])
 @pytest.mark.parametrize("energy", [30.0, 100.0, 500.0])
 def test_compton_scatter_matrix_integrates_over_channels(energy, elements):
@@ -165,13 +167,29 @@ def test_compton_scatter_matrix_integrates_over_channels(energy, elements):
     t = np.minimum(edges, compton_max_electron_energy(energy))
     mu = _angle_cosine(energy, t)
 
+    # The log-log interpolation of S(q,Z) changes slope at each tabulated q.
+    # Map those knots to cos(theta) once for both the channels and the total.
+    knots = np.empty(0)
+    if elements is not None:
+        q = np.asarray(_load_scattering_function_table()["q"])
+        knots = 1.0 - 2.0 * (q * _HC_KEV_ANGSTROM / energy) ** 2
+
     def integral(a, b):
+        if a == b:
+            return 0.0
+        points = knots[(knots > a) & (knots < b)]
         return quad(
-            lambda m: klein(energy, np.array([m]), elements)[0], a, b, epsabs=0, epsrel=1e-10
+            lambda m: klein(energy, np.array([m]), elements)[0],
+            a,
+            b,
+            points=points if points.size else None,
+            limit=points.size + 50,  # Keep the usual adaptive budget beyond the known splits.
+            epsabs=0,
+            epsrel=1e-10,
         )[0]
 
     expected = np.array([integral(b, a) for a, b in zip(mu[:-1], mu[1:])]) / integral(-1.0, 1.0)
-    # S(q,Z) is interpolated log-log from a table, so its kinks limit the quadrature
+    # The production quadrature still spans interpolation knots with a fixed node count.
     atol = 1e-12 if elements is None else 1e-5
     assert_allclose(column, expected, rtol=1e-6, atol=atol)
     assert_allclose(column.sum(), 1.0, atol=max(atol, 1e-6))
