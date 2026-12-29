@@ -56,7 +56,18 @@ Installation
 
 ::
 
-    pip install roentgen
+    python -m pip install roentgen
+
+The base installation includes NIST, McMaster and XCOM data and
+and the incoherent scattering function. To add an optional cross-section backend,
+choose the corresponding extra::
+
+    python -m pip install "roentgen[xraylib]"
+    python -m pip install "roentgen[xraydb]"
+
+To install both from a local checkout, run this from the repository root::
+
+    python -m pip install -e ".[xraylib,xraydb]"
 
 
 Documentation

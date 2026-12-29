@@ -1,6 +1,6 @@
 """
 Compton scattering physics: the Klein-Nishina differential cross-section and
-the single-Compton-scatter contribuion to a detector response matrix.
+the single-Compton-scatter contribution to a detector response matrix.
 
 Port of SSW's ``klein.pro``, ``klein_elctrn.pro``,
 ``compton_max_electron_energy.pro``, and ``resp_calc_compton_scatter.pro``.
@@ -22,6 +22,7 @@ low-momentum-transfer scattering, more significant at low energy / high Z).
 The tabulated data (z=1-98, see :download:`scripts/extract_scattering_function.py
 <../../scripts/extract_scattering_function.py>`) is independent of the
 cross-section database used for the interaction probabilities.
+See :doc:`/examples/tutorial_14` for a comparison of the two continua.
 """
 
 from functools import cache
@@ -238,50 +239,58 @@ def compton_scatter_matrix(
     channel_edges: u.Quantity[u.keV],
     photon_edges: u.Quantity[u.keV],
     compton_probability,
+    *,
     elements=None,
-    exact=True,
+    ssw_compatible=False,
 ):
-    """The single-Compton-scatterer contribution to a detector response
-    matrix: integrates the Klein-Nishina cross-section through the output
-    channel edges for each input photon energy.
+    """Estimate the single-scatter Compton contribution to a detector response.
 
-    With ``exact=True`` each output channel's share is the cross-section integrated over the
-    scattering angle cosine between the channel's two edges (mapped with
-    ``mu = 1 - T / (alpha (E - T))``, the top clipped at the maximum electron energy) with a
-    Gauss-Legendre rule, divided by the integral over -1 <= mu <= 1. The columns of channels
-    covering 0 to the maximum electron energy therefore sum to ``compton_probability`` and the
-    Compton edge is not smeared. ``exact=False`` reproduces ``resp_calc_compton_scatter.pro``,
-    which samples a 100 bin log grid of the density at the channel centres.
+    By default, Gauss-Legendre quadrature integrates the cross-section over
+    the scattering angle cosine between each channel's recoil energy limits.
+    The limits are clipped to the physical recoil range and mapped with
+    ``mu = 1 - T / (alpha (E - T))``. Normalizing over the full angular range
+    preserves losses outside the output grid, subject to quadrature accuracy.
+    With ``ssw_compatible=True``, the legacy calculation samples a 100-bin
+    logarithmic grid at the channel centers.
 
     Parameters
     ----------
     channel_edges : `astropy.units.Quantity`
         Output (energy-loss) bin edges.
     photon_edges : `astropy.units.Quantity`
-        Input photon energy bin edges.
+        Input photon energy bin edges. The default uses arithmetic bin centers
+        to match the interaction probabilities. With ``ssw_compatible=True``, the
+        Compton continuum uses geometric centers as in SSW.
     compton_probability : `numpy.ndarray`
         Probability of a Compton interaction in the detector, one per input
         photon energy bin.
-    elements : optional
-        As for `_klein`.
-    exact : `bool`, optional
-        Use the exact Klein-Nishina formula and the per-channel angle integral described
-        above. `False` reproduces ``resp_calc_compton_scatter.pro``, with ``klein.pro``'s
-        cross-section and, for photon energies whose maximum electron energy is above the last
-        channel edge, the unclipped maximum electron energy as width of the last output bin,
-        which overcounts there (the column can sum to more than the Compton probability).
-        Default `True`.
+    elements : `dict`, keyword-only, optional
+        Atomic numbers mapped to relative atom counts for the incoherent
+        scattering function. The default uses free-electron scattering.
+    ssw_compatible : `bool`, keyword-only, optional
+        Use the geometric photon bin centers, legacy Klein-Nishina formula
+        and unclipped final channel width of ``resp_calc_compton_scatter.pro``.
+        The default (`False`) uses arithmetic centers, the standard formula
+        and a width limited by the upper output edge.
 
     Returns
     -------
     `numpy.ndarray`
         Dimensionless ``(n_output_bins, n_photon_bins)`` matrix of the
         Compton-scatter contribution to the response (a probability).
+
+    Raises
+    ------
+    ValueError
+        If ``elements`` is supplied with ``ssw_compatible=True``.
     """
+    if ssw_compatible and elements is not None:
+        raise ValueError("elements cannot be supplied with ssw_compatible=True")
+
     photon_edges = photon_edges.to_value(u.keV)
     channel_edges = channel_edges.to_value(u.keV)
     photon_bins = edge_products(photon_edges)
-    photon_center = photon_bins.gmean
+    photon_center = photon_bins.gmean if ssw_compatible else photon_bins.mean
 
     channel_bins = edge_products(channel_edges)
     channel_center = channel_bins.gmean
@@ -303,7 +312,7 @@ def compton_scatter_matrix(
         return compton_matrix
 
     for i in range(valid_photon_bins[0], n_photon_bins):
-        if exact:
+        if not ssw_compatible:
             compton_matrix[:, i] = (
                 _channel_fractions(photon_center[i], channel_edges_1, elements)
                 * compton_probability[i]

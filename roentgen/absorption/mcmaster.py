@@ -11,6 +11,8 @@ current NIST data instead of this 1969/1970 table, see `roentgen.absorption.xcom
 .. warning::
     Valid only from 1 to 1000 keV, and only for elements with McMaster
     coefficients (87 of z=1-94; missing z are listed in `MISSING_ELEMENTS`).
+    Some elements lack photoelectric fits over part of this range.
+    Requests that include such energy rise `ValueError`.
 """
 
 import numpy as np
@@ -122,6 +124,11 @@ def photoelectric_mass_attenuation(element, energy):
         in_range = (energy_kev >= pe_range_edges[i]) & (energy_kev < pe_range_edges[i + 1])
         if np.any(in_range):
             pe_coef = [row[f"pe_{i}_{j}"] for j in range(4)]
+            if not np.any(pe_coef):
+                raise ValueError(
+                    f"No McMaster photoelectric fit for z={z} in "
+                    f"[{pe_range_edges[i]}, {pe_range_edges[i + 1]}) keV."
+                )
             result[in_range] = xcross(energy_kev[in_range], pe_coef)
     result = result / row["conv"]
     return _finish(result, scalar_input)

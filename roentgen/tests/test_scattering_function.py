@@ -96,10 +96,49 @@ def test_compton_last_bin_width_not_oversized():
     channel_edges = np.linspace(1, 50, 99) * u.keV
     photon_edges = np.array([299.0, 301.0]) * u.keV
     corrected = compton_scatter_matrix(channel_edges, photon_edges, np.array([1.0]))
-    ssw = compton_scatter_matrix(channel_edges, photon_edges, np.array([1.0]), exact=False)
+    ssw = compton_scatter_matrix(channel_edges, photon_edges, np.array([1.0]), ssw_compatible=True)
     # the part of the continuum inside the channels can't exceed the Compton probability
     assert corrected.sum() < 1.0
     assert ssw.sum() > 1.0
+
+
+def test_response_flags_are_keyword_only():
+    detector = Material("Ge", 0.5 * u.cm, database="mcmaster")
+    response = Response(Material("N", 1e-30 * u.um, database="mcmaster"), detector)
+    args = ([10, 20, 40] * u.keV, None, None, 0 * u.deg, 1 * u.cm**2)
+    response.response_matrix(*args)
+    with pytest.raises(TypeError):
+        response.response_matrix(*args, True)
+    with pytest.raises(TypeError):
+        response.response_matrix(*args, False, True)
+
+
+def test_scattering_function_rejects_ssw_compatibility():
+    detector = Material("Ge", 0.5 * u.cm, database="mcmaster")
+    response = Response(Material("N", 1e-30 * u.um, database="mcmaster"), detector)
+    with pytest.raises(ValueError, match="scattering_function.*ssw_compatible"):
+        response.response_matrix(
+            [10, 20, 40] * u.keV, scattering_function=True, ssw_compatible=True
+        )
+
+
+def test_compton_options_are_keyword_only():
+    args = ([1, 5, 10] * u.keV, [50, 100] * u.keV, np.array([1.0]))
+    with pytest.raises(TypeError):
+        compton_scatter_matrix(*args, False)
+    with pytest.raises(TypeError):
+        compton_scatter_matrix(*args, exact=False)
+
+
+def test_compton_rejects_elements_in_ssw_mode():
+    with pytest.raises(ValueError, match="elements.*ssw_compatible"):
+        compton_scatter_matrix(
+            [1, 5, 10] * u.keV,
+            [50, 100] * u.keV,
+            np.array([1.0]),
+            elements={32: 1.0},
+            ssw_compatible=True,
+        )
 
 
 def _angle_cosine(energy, electron_energy):
@@ -112,8 +151,10 @@ def _compton_column(energy, elements=None):
     """Matrix column of a unit-probability Compton interaction, on channels that run past the
     maximum electron energy, and the channel edges."""
     edges = np.linspace(0.0, 1.3 * compton_max_electron_energy(energy), 60)
-    photon_edges = np.array([energy / 1.001, energy * 1.001])  # geometric mean is energy
-    column = compton_scatter_matrix(edges * u.keV, photon_edges * u.keV, np.array([1.0]), elements)
+    photon_edges = energy * np.array([0.999, 1.001])  # arithmetic center is energy
+    column = compton_scatter_matrix(
+        edges * u.keV, photon_edges * u.keV, np.array([1.0]), elements=elements
+    )
     return column[:, 0], edges
 
 

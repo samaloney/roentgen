@@ -14,6 +14,18 @@ all_materials = list(roentgen.elements["symbol"]) + list(roentgen.compounds["sym
 not_real_materials = ["adamantium", "ice-nine", "kryptonite", "redstone", "unobtainium"]
 
 
+@pytest.mark.parametrize("x", [0.0, 1.5, 3.0])
+def test_interp_linear_extrap_scalar(x):
+    result = util.interp_linear_extrap(x, np.array([1, 2]), np.array([3, 5]))
+    assert result.shape == ()
+    assert result == 2 * x + 1
+
+
+def test_interp_linear_extrap_single_sample():
+    result = util.interp_linear_extrap([0, 1, 2], np.array([1]), np.array([7]))
+    np.testing.assert_array_equal(result, [7, 7, 7])
+
+
 @pytest.mark.parametrize("element", roentgen.elements["symbol"])
 def test_is_an_element_symbol(element):
     assert util.is_an_element(element)
