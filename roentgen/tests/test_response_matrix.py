@@ -372,7 +372,7 @@ def test_compton_input_bin_centers():
     edges = [1, 5, 50] * u.keV
     probability = np.array([0.0, 1.0])
     default = compton.compton_scatter_matrix(edges, edges, probability)
-    legacy = compton.compton_scatter_matrix(edges, edges, probability, exact=False)
+    legacy = compton.compton_scatter_matrix(edges, edges, probability, ssw_compatible=True)
 
     # Both 5–50 and 25–30 keV have the same arithmetic center (27.5 keV).
     narrow = compton.compton_scatter_matrix(edges, [25, 30] * u.keV, np.array([1.0]))

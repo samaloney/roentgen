@@ -147,6 +147,7 @@ def _compute_response_matrix(
     area: Quantity[u.cm**2] = 1 * u.cm**2,
     nosigma: bool = False,
     linearpha: bool = False,
+    *,
     scattering_function: bool = False,
     ssw_compatible: bool = False,
 ):
@@ -227,8 +228,12 @@ def _compute_response_matrix(
     NotImplementedError
         If the detector's database does not provide photoelectric and Compton coefficients.
     ValueError
-        If ``fwhm`` isn't given and ``nosigma`` isn't `True`.
+        If broadening is requested without ``fwhm``, or if both
+        ``scattering_function`` and ``ssw_compatible`` are enabled.
     """
+    if scattering_function and ssw_compatible:
+        raise ValueError("scattering_function=True is incompatible with ssw_compatible=True")
+
     detector = response.detector
     optical_path = response.optical_path
     cos_theta = np.cos(theta.to_value(u.rad))
@@ -327,8 +332,8 @@ def _compute_response_matrix(
         u.Quantity(eout_edges, u.keV),
         u.Quantity(ein_edges, u.keV),
         compton_probability,
-        elements,
-        exact=not ssw_compatible,
+        ssw_compatible=ssw_compatible,
+        elements=elements,
     )
 
     eloss_matrix += continuum

@@ -212,8 +212,9 @@ def compton_scatter_matrix(
     channel_edges: u.Quantity[u.keV],
     photon_edges: u.Quantity[u.keV],
     compton_probability,
+    *,
     elements=None,
-    exact=True,
+    ssw_compatible=False,
 ):
     """Estimate the single-scatter Compton contribution to a detector response.
 
@@ -223,30 +224,38 @@ def compton_scatter_matrix(
         Output (energy-loss) bin edges.
     photon_edges : `astropy.units.Quantity`
         Input photon energy bin edges. The default uses arithmetic bin centers
-        to match the interaction probabilities. With ``exact=False``, the
+        to match the interaction probabilities. With ``ssw_compatible=True``, the
         Compton continuum uses geometric centers as in SSW.
     compton_probability : `numpy.ndarray`
         Probability of a Compton interaction in the detector, one per input
         photon energy bin.
-    elements : optional
-        As for `_klein`.
-    exact : `bool`, optional
-        Use the exact Klein-Nishina formula and, for photon energies whose maximum electron
-        energy is above the last channel edge, the true width of the last output bin. `False`
-        reproduces ``resp_calc_compton_scatter.pro``, which uses the unclipped maximum
-        electron energy for that width and so overcounts there (the column can sum to more
-        than the Compton probability). Default `True`.
+    elements : `dict`, keyword-only, optional
+        Atomic numbers mapped to relative atom counts for the incoherent
+        scattering function. The default uses free-electron scattering.
+    ssw_compatible : `bool`, keyword-only, optional
+        Use the geometric photon bin centers, legacy Klein-Nishina formula
+        and unclipped final channel width of ``resp_calc_compton_scatter.pro``.
+        The default (`False`) uses arithmetic centers, the standard formula
+        and a width limited by the upper output edge.
 
     Returns
     -------
     `numpy.ndarray`
         Dimensionless ``(n_output_bins, n_photon_bins)`` matrix of the
         Compton-scatter contribution to the response (a probability).
+
+    Raises
+    ------
+    ValueError
+        If ``elements`` is supplied with ``ssw_compatible=True``.
     """
+    if ssw_compatible and elements is not None:
+        raise ValueError("elements cannot be supplied with ssw_compatible=True")
+
     photon_edges = photon_edges.to_value(u.keV)
     channel_edges = channel_edges.to_value(u.keV)
     photon_bins = edge_products(photon_edges)
-    photon_center = photon_bins.mean if exact else photon_bins.gmean
+    photon_center = photon_bins.gmean if ssw_compatible else photon_bins.mean
 
     channel_bins = edge_products(channel_edges)
     channel_center = channel_bins.gmean
@@ -275,7 +284,7 @@ def compton_scatter_matrix(
                 channel_edges_2[0, max_channel_index[i]] * limited_max_energy[i]
             )
             channel_width_i[max_channel_index[i]] = (
-                limited_max_energy[i] if exact else max_electron_energy[i]
+                max_electron_energy[i] if ssw_compatible else limited_max_energy[i]
             ) - channel_edges_2[0, max_channel_index[i]]
 
         fine_grid_edges = np.geomspace(
@@ -284,7 +293,9 @@ def compton_scatter_matrix(
         fine_bins = edge_products(fine_grid_edges)
         fine_width, fine_center = fine_bins.width, fine_bins.gmean
 
-        differential_cross_section = _klein_electron(photon_center[i], fine_center, elements, exact)
+        differential_cross_section = _klein_electron(
+            photon_center[i], fine_center, elements, exact=not ssw_compatible
+        )
         total_cross_section = np.sum(fine_width * differential_cross_section)
 
         n_valid_channels = max_channel_index[i] + 1

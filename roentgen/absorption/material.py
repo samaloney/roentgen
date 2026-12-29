@@ -459,6 +459,7 @@ class Response(object):
         fwhm=None,
         theta: Quantity[u.deg] = 0 * u.deg,
         area: Quantity[u.cm**2] = 1 * u.cm**2,
+        *,
         scattering_function: bool = False,
         ssw_compatible: bool = False,
     ):
@@ -505,11 +506,11 @@ class Response(object):
             Angle of incidence from the detector normal. Default 0 deg.
         area : `astropy.units.Quantity`, optional
             Detector geometric area. Default 1 cm2.
-        scattering_function : `bool`, optional
+        scattering_function : `bool`, keyword-only, optional
             If `True`, include the incoherent scattering function S(q,Z) in the
             shape of the Compton continuum (see `roentgen.response.compton`),
             otherwise plain Klein-Nishina as in ``resp_calc.pro``. Default `False`.
-        ssw_compatible : `bool`, optional
+        ssw_compatible : `bool`, keyword-only, optional
             Use the legacy Compton, fluorescence and peak redistribution
             calculations from ``resp_calc.pro``. The default (`False`) uses
             the corrected calculations. See :ref:`response-ssw-compatibility`
@@ -531,6 +532,7 @@ class Response(object):
         ValueError
             If the energy edges are invalid or ``edges_out`` is not a subset of
             ``edges_in``. The subset requirement also applies with ``ssw_compatible=True``.
+            Also raised if both ``scattering_function`` and ``ssw_compatible`` are enabled.
         """
         for name, edges in (("edges_in", edges_in), ("edges_out", edges_out)):
             # The default output grid is the already validated input grid.
