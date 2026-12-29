@@ -187,16 +187,18 @@ def _compute_response_matrix(
         Compton continuum shape (see `roentgen.response.compton`), otherwise
         plain Klein-Nishina as in ``resp_calc.pro``.
     ssw_compatible : `bool`, optional
-        If `True`, reproduce ``resp_calc.pro`` exactly, including four potenail issues:
+        If `True`, reproduce ``resp_calc.pro`` exactly, including five known defects:
         the Compton continuum uses ``klein.pro``'s cross-section, which has an extra factor
         of E'/E (see `roentgen.response.compton`); the last Compton output bin is
         oversized when the maximum electron energy is above the last channel edge; the
         window/filter transmission is not applied to the Compton continuum; and peaks of
         photons outside the output range spill into the neighbouring column or the first
-        output bin rather than being dropped. Otherwise the continuum is integrated over
+        output bin rather than being dropped; and K fluorescence escape leaves out the
+        K-shell fraction 1 - 1/J of photoabsorption (see `roentgen.response.fluorescence`),
+        overestimating escape. Otherwise, the continuum is integrated over
         scattering angle across each output channel (Gauss-Legendre, so each column sums to
         the Compton probability) instead of sampled from a coarse log grid; that grid is also
-        reproduced. Default `False` corrects all four and integrates.
+        reproduced. Default `False` corrects all five and integrates.
 
     Returns
     -------
@@ -290,7 +292,7 @@ def _compute_response_matrix(
         compton_probability = compton_probability * window_transmission
 
     fluorescence_probability, fluorescence_energy = fluorescence_escape(
-        ein_center_quantity, detector, theta=theta
+        ein_center_quantity, detector, theta=theta, ssw_compatible=ssw_compatible
     )
     fluorescence_energy = fluorescence_energy.to_value(u.keV)
     n_fluorescence_lines = fluorescence_energy.size

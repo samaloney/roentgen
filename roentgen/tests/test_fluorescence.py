@@ -4,7 +4,7 @@ from numpy.testing import assert_allclose
 
 import astropy.units as u
 
-from roentgen.absorption.cross_section_database import get_database
+from roentgen.absorption.cross_section_database import CrossSectionDatabase, get_database
 from roentgen.absorption.material import Material
 from roentgen.response import fluorescence
 from roentgen.lines.lines import k_fluorescence_yield
@@ -44,7 +44,8 @@ def test_generic_matches_ported_constants(material, density, database):
     ported, _ = fluorescence._DISPATCH[name](
         _ENERGY, 0.0, lambda el, e: mcmaster.photoelectric(el, e * u.keV).to_value("cm2/g")
     )
-    generic, _ = fluorescence._generic(_ENERGY, detector, 0.0)
+    # the ported blocks don't include the K-shell fraction
+    generic, _ = fluorescence._generic(_ENERGY, detector, 0.0, ssw_compatible=True)
     assert_allclose(generic.sum(axis=1), ported.sum(axis=1), rtol=0.1, atol=1e-4)
 
 
@@ -133,3 +134,29 @@ def test_xraylib_uranium_outer_shell_escape_lines(expected_energy):
 )
 def test_k_fluorescence_yield_reproduces_bambynek_table(z, fitted):
     assert_allclose(k_fluorescence_yield(z), fitted, atol=6e-4)
+
+
+@pytest.mark.parametrize("database", ["xcom", "xraylib", "xraydb"])
+@pytest.mark.parametrize("element, z", [("Ge", 32), ("Cd", 48), ("Te", 52), ("I", 53), ("Cs", 55)])
+def test_k_jump_ratio_matches_tabulated(database, element, z):
+    xraylib = pytest.importorskip("xraylib")
+    pytest.importorskip("xraydb")
+    db = get_database(database)
+    expected = xraylib.JumpFactor(z, xraylib.K_SHELL)
+    assert_allclose(db.k_jump_ratio(element), expected, rtol=1e-3)
+    # J measured across the edge of the cross-section agrees with the tabulated one
+    measured = CrossSectionDatabase.k_jump_ratio(db, element)
+    assert_allclose(measured, expected, rtol=1e-3)
+
+
+def test_k_shell_fraction_applied_unless_ssw_compatible():
+    detector = Material(
+        {"Cd": 112.4, "Te": 127.6}, 1 * u.mm, density=5.85 * u.g / u.cm**3, database="mcmaster"
+    )
+    energy = np.array([40.0, 100.0]) * u.keV
+    corrected, _ = fluorescence_escape(energy, detector)
+    ssw, _ = fluorescence_escape(energy, detector, ssw_compatible=True)
+    ratio = corrected / ssw
+    # McMaster's Cd and Te K jump ratios are about 6.5 and 6.2
+    assert_allclose(ratio[:, :4], 1 - 1 / 6.505, rtol=2e-3)
+    assert_allclose(ratio[:, 4:], 1 - 1 / 6.207, rtol=2e-3)

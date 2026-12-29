@@ -503,16 +503,18 @@ class Response(object):
             shape of the Compton continuum (see `roentgen.response.compton`),
             otherwise plain Klein-Nishina as in ``resp_calc.pro``. Default `False`.
         ssw_compatible : `bool`, optional
-            If `True`, reproduce ``resp_calc.pro`` exactly, including four known defects:
+            If `True`, reproduce ``resp_calc.pro`` exactly, including five known defects:
             the Compton continuum uses ``klein.pro``'s cross-section, which has an extra factor
             of E'/E (see `roentgen.response.compton`); the last Compton output bin is
             oversized when the maximum electron energy is above the last channel edge; the
             window/filter transmission is not applied to the Compton continuum; and peaks of
             photons outside the output range spill into the neighbouring column or the first
-            output bin rather than being dropped. Otherwise the continuum is integrated over
+            output bin rather than being dropped; and K fluorescence escape leaves out the
+            K-shell fraction 1 - 1/J of photoabsorption (see `roentgen.response.fluorescence`),
+            overestimating escape. Otherwise, the continuum is integrated over
             scattering angle across each output channel (Gauss-Legendre, so each column sums to
             the Compton probability) instead of sampled from a coarse log grid; that grid is also
-            reproduced. Default `False` corrects all four and integrates.
+            reproduced. Default `False` corrects all five and integrates.
 
         Returns
         -------

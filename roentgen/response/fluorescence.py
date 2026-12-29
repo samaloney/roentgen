@@ -33,6 +33,14 @@ K-shell data of their own use roentgen's bundled data, ω_K from the semiempiric
 Bambynek et al. [1]_ and the lines in `roentgen.lines`. Lines below 1 keV are
 dropped (outside the range of the McMaster and XCOM tables, and of negligible yield).
 
+Only photoabsorption in the K shell can lead to K fluorescence, so (unless
+``ssw_compatible``) each element's share is multiplied by its K-shell fraction
+1 - 1/J above the K edge, J the database's K edge jump ratio
+(`~roentgen.absorption.cross_section_database.CrossSectionDatabase.k_jump_ratio`: tabulated
+by xraylib and xraydb, otherwise measured across the edge of the database's own
+photoelectric cross-section). ``fluorescence.pro`` omits it, so its escape is
+about 1/0.84 too high for Cd and Te.
+
 .. [1] Bambynek et al., Rev. Mod. Phys. 44, 716 (1972).
 """
 
@@ -259,6 +267,17 @@ _DISPATCH = {
 }
 
 
+# element of each escape line of the fluorescence.pro blocks above
+_LINE_ELEMENTS = {
+    "Ge": ["Ge", "Ge"],
+    "Si": ["Si"],
+    "NaI": ["I"],
+    "CsI": ["Cs", "I"],
+    "CdTe": ["Cd"] * 4 + ["Te"] * 4,
+    "SXS": ["Xe"],
+}
+
+
 def _k_shell(database, symbol):
     """K edge, ω_K, and the K lines >= 1 keV with branching fractions (summing to 1)."""
     k_edge, k_yield, energies, intensity = database.k_shell(symbol)
@@ -270,7 +289,7 @@ def _k_shell(database, symbol):
     return k_edge, k_yield, energies, intensity
 
 
-def _generic(energy_kev, detector, theta_deg):
+def _generic(energy_kev, detector, theta_deg, ssw_compatible=False):
     """Same model as the detector specific blocks, from `roentgen.lines` data."""
     energy = u.Quantity(energy_kev, u.keV)
 
@@ -286,6 +305,8 @@ def _generic(energy_kev, detector, theta_deg):
             continue
         element_pe = detector._database.photoelectric(symbol, energy).to_value("cm2/g")
         element_share = element_pe * mass_fraction / incident_pe
+        if not ssw_compatible:
+            element_share = element_share * (1 - 1 / detector._database.k_jump_ratio(symbol))
         for line, branch in zip(energies, branching):
             line_energy.append(line)
             k_edge_energy.append(k_edge)
@@ -307,7 +328,7 @@ def _generic(energy_kev, detector, theta_deg):
     )
 
 
-def fluorescence_escape(energy, detector, theta=0 * u.deg):
+def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False):
     """
     K-shell fluorescence escape probabilities and energies for a detector.
 
@@ -323,6 +344,9 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg):
         module docstring, with K-shell data from the detector's database.
     theta : `astropy.units.Quantity`, optional
         Angle of incidence from the detector normal. Default 0 deg.
+    ssw_compatible : `bool`, optional
+        If `True`, leave out the K-shell fraction 1 - 1/J, as ``fluorescence.pro`` does.
+        Default `False`.
 
     Returns
     -------
@@ -336,10 +360,16 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg):
     energy_kev = np.atleast_1d(energy.to_value(u.keV)).astype(float)
     name = SUPPORTED_DETECTORS.get(frozenset(s.capitalize() for s in detector.list_symbols))
     if name is None or detector._database.name != "mcmaster":
-        return _generic(energy_kev, detector, theta_deg)
+        return _generic(energy_kev, detector, theta_deg, ssw_compatible)
 
     def photoelectric(element, energy_kev):
         energy = u.Quantity(energy_kev, u.keV)
         return detector._database.photoelectric(element, energy).to_value("cm2/g")
 
-    return _DISPATCH[name](energy_kev, theta_deg, photoelectric)
+    escape_probability, escape_line_energy = _DISPATCH[name](energy_kev, theta_deg, photoelectric)
+    if not ssw_compatible:
+        # escape is linear in each line's yield weight
+        escape_probability = escape_probability * [
+            1 - 1 / detector._database.k_jump_ratio(element) for element in _LINE_ELEMENTS[name]
+        ]
+    return escape_probability, escape_line_energy

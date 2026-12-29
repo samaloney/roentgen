@@ -122,6 +122,18 @@ class CrossSectionDatabase:
         one source."""
         return lines.k_shell(_atomic_number(element))
 
+    def k_jump_ratio(self, element):
+        """K edge jump ratio J of the photoelectric cross-section (1 - 1/J of photoabsorption
+        above the edge is in the K shell).
+
+        Defaults to J measured across the edge of this database's own `photoelectric`, which
+        databases that tabulate J override."""
+        k_edge = self.k_shell(element)[0]
+        pe = self.photoelectric(element, k_edge * np.array([0.998, 0.999, 1.001, 1.002]))
+        pe = pe.to_value("cm2/g")
+        # log-log extrapolation onto the edge from each side, so the slope doesn't bias J
+        return (pe[2] ** 2 / pe[3]) / (pe[1] ** 2 / pe[0])
+
 
 class NISTDatabase(CrossSectionDatabase):
     """roentgen's default per-element/compound total mass attenuation data,
@@ -238,6 +250,11 @@ class XrayLibDatabase(CrossSectionDatabase):
             np.array(rates),
         )
 
+    def k_jump_ratio(self, element):
+        import xraylib  # k_shell, called first by fluorescence, gives the install hint
+
+        return xraylib.JumpFactor(_atomic_number(element), xraylib.K_SHELL)
+
 
 class XrayDBDatabase(CrossSectionDatabase):
     """Elam-table cross-sections from the optional ``xraydb`` package."""
@@ -290,6 +307,11 @@ class XrayDBDatabase(CrossSectionDatabase):
             u.Quantity([line.energy for line in k_lines], u.eV).to(u.keV),
             np.array([line.intensity for line in k_lines]),
         )
+
+    def k_jump_ratio(self, element):
+        import xraydb  # k_shell, called first by fluorescence, gives the install hint
+
+        return xraydb.xray_edge(_atomic_number(element), "K").jump_ratio
 
 
 _DATABASES = {
