@@ -18,8 +18,8 @@ roentgen ships five data sources. Note that two of them are both NIST data, just
 - ``"xcom"`` — current NIST *XCOM* data (physics.nist.gov/PhysRefData/Xcom/,
   a separate, actively-maintained NIST database/tool -- distinct from the
   ``"nist"`` source above despite both being NIST), also bundled with SSW
-  (see `roentgen.absorption.xcom`), read via the same component split as
-  ``"mcmaster"`` but over a much wider energy range (1 keV to 1e8 keV).
+  (see `roentgen.absorption.xcom`), includes pair production in addition to the
+  ``"mcmaster"`` components over a much wider energy range (1 keV to 1e8 keV).
   Covers one more element than ``"mcmaster"`` (z=1-92 except z=91, vs. 87
   elements for ``"mcmaster"``).
 
@@ -186,6 +186,9 @@ class XCOMDatabase(CrossSectionDatabase):
 
     def rayleigh(self, element, energy):
         return xcom.coherent_mass_attenuation(element, energy)
+
+    def pair(self, element, energy):
+        return xcom.pair_mass_attenuation(element, energy)
 
 
 class XrayLibDatabase(CrossSectionDatabase):

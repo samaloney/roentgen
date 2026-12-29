@@ -475,7 +475,14 @@ class Response(object):
         a dict of elements) -- the photoelectric/Compton split this needs
         isn't available from the default NIST-backed data. ``"mcmaster"``
         matches ``resp_calc.pro`` exactly (valid 1-1000 keV); ``"xcom"`` uses
-        current NIST data over a wider range (1 keV-1e8 keV). Fluorescence
+        current NIST data over a wider range (1 keV-1e8 keV). Unless
+        ``ssw_compatible=True``, XCOM treats Rayleigh scattering as a loss
+        and includes pair production with full-energy and 511/1022 keV
+        escape losses. The slab model assumes local charged-particle stopping
+        and photoelectric capture of annihilation photons, neglecting lateral
+        escape and secondary scattering.
+
+        Fluorescence
         escape uses the constants from ``resp_calc.pro`` for Ge, Si, NaI, CsI, CdTe and SXS
         (`roentgen.response.fluorescence.SUPPORTED_DETECTORS`) with ``database="mcmaster"``, and
         otherwise a generic model using the database's own K-shell data.

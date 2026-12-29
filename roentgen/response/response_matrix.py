@@ -7,7 +7,10 @@ output (PHA) energy bin, including the photopeak (photoelectric capture),
 single Compton-scatter escape, K-shell fluorescence escape peaks, and
 (optionally) Gaussian resolution broadening.
 
-Two divergences from ``resp_calc.pro``, both intentional and documented at
+For XCOM detectors the default response also includes Rayleigh losses and
+pair production with annihilation escape.
+
+Two other divergences from ``resp_calc.pro``, both intentional and documented at
 the call sites that make them: window/filter attenuation reuses
 `~roentgen.absorption.material.Material.transmission`/`Stack.transmission`
 (whichever cross-section database the optical path `Material` was built
@@ -38,6 +41,7 @@ different source, not an alternate match.
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.special import expn
 
 import astropy.units as u
 from astropy.units import Quantity
@@ -113,6 +117,25 @@ def _deposit(matrix, columns, position, amount, ssw_compatible, overwrite=False)
     weight_hi = position - row_lo
     np.add.at(matrix, (row_lo, columns), amount * (1.0 - weight_hi))
     np.add.at(matrix, (np.minimum(row_lo + 1, n_output_bins - 1), columns), amount * weight_hi)
+
+
+def _pair_escape(detector, optical_depth):
+    """Conditional probabilities for one or both 511 keV photons to escape.
+
+    Assume local charged-particle stopping and isotropic, back-to-back emission
+    in an infinite slab. Approximate capture by photoelectric absorption alone.
+    The angular average of exp(-tau / cos(angle)) is E2(tau). For both photons
+    to escape the combined path crosses the whole slab, independent of depth.
+    """
+    mu = detector.photoelectric_linear_attenuation_coefficient(511 * u.keV)
+    tau = (mu * detector.thickness).to_value(u.one)
+    double = expn(2, tau)
+    # Integrate over quantiles of the truncated first-interaction depth.
+    nodes, weights = np.polynomial.legendre.leggauss(32)
+    q = (nodes[:, None] + 1) / 2
+    depth = -np.log1p(q * np.expm1(-optical_depth)) / optical_depth
+    single = weights @ (expn(2, tau * depth) + expn(2, tau * (1 - depth))) / 2
+    return np.maximum(single - 2 * double, 0), double
 
 
 @u.quantity_input
@@ -274,6 +297,20 @@ def _compute_response_matrix(
         ein_center_quantity
     ).to_value(1 / u.cm)
     total_coefficient = photoelectric_coefficient + compton_coefficient
+    pair_coefficient = np.zeros_like(total_coefficient)
+    database = detector._database
+    if database.name == "xcom" and not ssw_compatible:
+
+        def mixture(component):
+            mass = sum(
+                fraction * component(symbol, ein_center_quantity)
+                for symbol, fraction in zip(detector.list_symbols, detector.fractional_masses)
+            )
+            return (mass * detector.density).to_value(1 / u.cm)
+
+        # Rayleigh removes the photon from the primary beam without a pulse.
+        pair_coefficient = mixture(database.pair)
+        total_coefficient += mixture(database.rayleigh) + pair_coefficient
     detector_thickness_cm = detector.thickness.to_value(u.cm)
     # resp_calc.pro caps the optical depth at 40 to avoid float32 overflow, which makes no
     # difference in double precision: exp(-40) is below machine epsilon
@@ -331,6 +368,22 @@ def _compute_response_matrix(
             / (1.0 - total_fluorescence_probability[valid])
         )
         _deposit(eloss_matrix, valid, escape_position[valid], escape_contribution, ssw_compatible)
+
+    # Add pair events after fluorescence so K escape applies only to photoabsorption.
+    active = np.flatnonzero((pair_coefficient > 0) & (interaction_probability > 0))
+    if active.size:
+        depth = total_coefficient[active] * detector_thickness_cm / cos_theta
+        single, double = _pair_escape(detector, depth)
+        pairs = (
+            window_transmission * interaction_probability * pair_coefficient / total_coefficient
+        )[active]
+        full = pairs * np.maximum(1 - single - double, 0)
+        efficiency[active] += full
+        for loss, amount in ((0, full), (511, pairs * single), (1022, pairs * double)):
+            energy = ein_center[active] - loss
+            valid = in_output_range(energy)
+            position = interp_linear_extrap(energy[valid], eout_center, output_bin_index)
+            _deposit(eloss_matrix, active[valid], position, amount[valid], False)
 
     # Compton-scatter continuum
     # number of atoms per gram of each element, the weights S(q,Z) is averaged with

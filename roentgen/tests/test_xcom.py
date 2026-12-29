@@ -151,3 +151,15 @@ def test_xcom_triplicate_edge(z, edge, below, above):
         photoelectric_mass_attenuation(z, edge * u.keV).to_value("cm2/g"),
         above,
     )
+
+
+def test_pair_production_threshold_and_tabulated_channels():
+    from roentgen.absorption.xcom import pair_mass_attenuation
+
+    pair = pair_mass_attenuation("Ge", [1, 1.022, 1.023, 1.1, 3] * u.MeV)
+    values = pair.to_value(u.cm**2 / u.g)
+    assert np.all(values[:2] == 0)
+    assert 0 < values[2] < values[3]
+    np.testing.assert_allclose(
+        values[3:], [5.75779677e-6, 0.00446041208 + 1.07073120e-5], rtol=1e-6
+    )

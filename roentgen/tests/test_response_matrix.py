@@ -339,3 +339,37 @@ def test_response_matrix_accepts_aligned_output_edges_in_other_units(selection, 
 
     assert rm.eloss_matrix.shape == (edges_out.size - 1, edges_in.size - 1)
     np.testing.assert_allclose(rm.eout.to_value(u.keV), edges_in[selection].value)
+
+
+def test_xcom_first_interaction_balance():
+    from roentgen.absorption import xcom
+
+    detector = Material("Ge", 2 * u.cm, database="xcom")
+    response = Response(Stack([]), detector)
+    for energy in (100, 3000):
+        edges = np.append(np.linspace(1e-8, energy - 1, 41), energy + 1) * u.keV
+        matrix = response.response_matrix(edges)
+        total = xcom.total_mass_attenuation("Ge", energy * u.keV)
+        coherent = xcom.coherent_mass_attenuation("Ge", energy * u.keV)
+        expected = detector.absorption(energy * u.keV) * (1 - coherent / total)
+        np.testing.assert_allclose(
+            matrix.eloss_matrix[:, -1].sum().to_value(_COUNT_AREA), expected, rtol=2e-6
+        )
+
+
+def test_xcom_pair_escape_peaks(monkeypatch):
+    # Isolate discrete peaks from the underlying Compton continuum.
+    import roentgen.response.response_matrix as module
+
+    monkeypatch.setattr(module, "compton_scatter_matrix", lambda *args, **kwargs: 0)
+    detector = Material("Ge", 5 * u.cm, database="xcom")
+    response = Response(Stack([]), detector)
+    edges = [0, 1977, 1979, 2488, 2490, 2900, 2980, 2999, 3001] * u.keV
+    matrix = response.response_matrix(edges)
+    counts = matrix.eloss_matrix[:, -1].to_value(_COUNT_AREA)
+    np.testing.assert_allclose(counts[-1], matrix.efficiency[-1])
+    for peak in (1, 3):
+        assert counts[peak] > 0
+        assert counts[peak - 1] == counts[peak + 1] == 0
+    legacy = response.response_matrix(edges, ssw_compatible=True)
+    assert np.all(legacy.eloss_matrix[[1, 3], -1].value == 0)
