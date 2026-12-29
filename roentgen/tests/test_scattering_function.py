@@ -189,10 +189,8 @@ def test_compton_scatter_matrix_integrates_over_channels(energy, elements):
         )[0]
 
     expected = np.array([integral(b, a) for a, b in zip(mu[:-1], mu[1:])]) / integral(-1.0, 1.0)
-    # The production quadrature still spans interpolation knots with a fixed node count.
-    atol = 1e-12 if elements is None else 1e-5
-    assert_allclose(column, expected, rtol=1e-6, atol=atol)
-    assert_allclose(column.sum(), 1.0, atol=max(atol, 1e-6))
+    assert_allclose(column, expected, rtol=1e-9, atol=1e-12)
+    assert_allclose(column.sum(), 1.0, rtol=1e-12)
 
 
 @pytest.mark.parametrize("energy", [30.0, 100.0, 500.0])
@@ -208,3 +206,39 @@ def test_compton_scatter_matrix_matches_xraylib(energy):
         [quad(rate, a, b, epsabs=0, epsrel=1e-10)[0] for a, b in zip(theta[:-1], theta[1:])]
     )
     assert_allclose(column, expected / xraylib.CS_KN(energy), rtol=1e-6, atol=1e-12)
+
+
+@pytest.mark.parametrize("energy", [500.0, 1e4, 1e6, 1e8])
+@pytest.mark.parametrize("elements", [None, {31: 1.0, 33: 1.0}])
+def test_compton_conservation_across_channel_widths(energy, elements):
+    photons = [energy - 1, energy + 1] * u.keV
+    probability = np.array([0.37])
+    for n in (1, 10, 1000):
+        edges = np.linspace(0, energy, n + 1) * u.keV
+        column = compton_scatter_matrix(edges, photons, probability, elements=elements)[:, 0]
+        assert np.all(column >= 0)
+        assert_allclose(column.sum(), probability[0], rtol=1e-12)
+
+
+@pytest.mark.filterwarnings("error::scipy.integrate.IntegrationWarning")
+@pytest.mark.parametrize("energy", [1e4, 1e6, 1e8])
+def test_high_energy_cropped_channels(energy):
+    # Independent angular integral. Half angles resolve forward scattering
+    # without subtracting nearly equal cosines at high energies.
+    alpha = energy / _ELECTRON_REST_ENERGY
+
+    def rate(theta):
+        k = 1 / (1 + 2 * alpha * np.sin(theta / 2) ** 2)
+        return np.sin(theta) * k**2 * (k + 1 / k - np.sin(theta) ** 2)
+
+    fractions = np.array([0.1, 0.5, 0.9])
+    theta = 2 * np.arcsin(np.sqrt(fractions / (2 * alpha * (1 - fractions))))
+    total = quad(rate, 0, np.pi, epsabs=0, epsrel=1e-12)[0]
+    expected = [
+        quad(rate, lo, hi, epsabs=0, epsrel=1e-12)[0] / total
+        for lo, hi in zip(theta[:-1], theta[1:])
+    ]
+    matrix = compton_scatter_matrix(
+        fractions * energy * u.keV, [energy - 1, energy + 1] * u.keV, np.ones(1)
+    )
+    assert_allclose(matrix[:, 0], expected, rtol=1e-10)

@@ -48,10 +48,8 @@ _FINE_GRID_MIN_ENERGY = 0.1  # keV
 _FINE_GRID_MAX_MARGIN = 1.02
 _FINE_GRID_EDGES = 101
 
-# Gauss-Legendre nodes for the exact path: per output channel, and over the whole -1 <= mu <= 1
-# range for the normalisation (more, since S(q,Z) is only piecewise smooth)
-_CHANNEL_NODES = 12
-_TOTAL_NODES = 128
+# Reuse one rule for every smooth interval, independent of photon energy.
+_QUADRATURE_NODES, _QUADRATURE_WEIGHTS = np.polynomial.legendre.leggauss(16)
 
 _SCATTERING_FUNCTION_FILE = roentgen._data_directory / "incoherent_scattering_function.csv"
 
@@ -95,10 +93,10 @@ def incoherent_scattering_function(z, q):
     return np.where(q < table_q[0], table_s[0] * (q / table_q[0]) ** 2, s)
 
 
-def _scattering_factor(photon_energy, mu, elements):
+def _scattering_factor(photon_energy, one_minus_mu, elements):
     """S(q,Z) averaged over ``elements`` per electron, so it multiplies a per-electron
     Klein-Nishina cross-section."""
-    q = photon_energy / _HC_KEV_ANGSTROM * np.sqrt((1.0 - mu) / 2.0)
+    q = photon_energy / _HC_KEV_ANGSTROM * np.sqrt(one_minus_mu / 2.0)
     atoms = sum(
         weight * incoherent_scattering_function(z, q << (1 / u.angstrom))
         for z, weight in elements.items()
@@ -164,7 +162,7 @@ def _klein(photon_energy, mu, elements=None, exact=True):
         * (1.0 + alpha_one_minus_mu**2 / one_plus_mu2 / one_plus_alpha_term)
     )
     if elements is not None:
-        result = result * _scattering_factor(photon_energy, mu, elements)
+        result = result * _scattering_factor(photon_energy, one_minus_mu, elements)
     return result
 
 
@@ -214,24 +212,59 @@ def _value_locate(edges_1d, values):
 
 
 def _channel_fractions(photon_energy, channel_edges, elements):
-    """Fraction of the Compton cross-section of ``photon_energy`` that lands in each channel.
+    r"""Integrate the Compton probability in each recoil energy channel.
 
-    Each channel edge T maps to the scattering angle mu = 1 - T / (alpha (E - T)), so the
-    cross-section integrated over mu between the two edges is the probability of an electron
-    energy inside the channel (no Jacobian needed); the top edge is clipped at the maximum
-    electron energy, where mu = -1.
+    Parameters
+    ----------
+    photon_energy : float
+        Incident photon energy in keV.
+    channel_edges : `numpy.ndarray`
+        Increasing recoil energy edges in keV.
+    elements : `dict` or `None`
+        Relative atom counts by atomic number, or `None` for free electrons.
+
+    Returns
+    -------
+    `numpy.ndarray`
+        Channel fractions normalized over the full physical recoil range.
+
+    Notes
+    -----
+    For recoil energy :math:`T`, use :math:`x = \ln(E/(E-T))` to resolve
+    the narrow forward peak at high energies. With :math:`k = e^{-x}` and
+    :math:`\mu = \cos\theta`, the Jacobian :math:`|d\mu/dx| = 1/(\alpha k)`
+    gives the Klein-Nishina integrand :math:`1 + k^2 - k(1-\mu^2)` up to
+    a constant that cancels in the normalization.
     """
     alpha = photon_energy / _ELECTRON_REST_ENERGY
-    t = np.clip(channel_edges, 0.0, _compton_max_electron_energy(photon_energy))
-    mu_edges = 1.0 - t / (alpha * (photon_energy - t))
-    mu_high, mu_low = mu_edges[:-1], mu_edges[1:]  # mu falls as electron energy rises
-    nodes, weights = np.polynomial.legendre.leggauss(_CHANNEL_NODES)
-    mu = 0.5 * (mu_high - mu_low)[:, None] * nodes + 0.5 * (mu_high + mu_low)[:, None]
-    in_channel = 0.5 * (mu_high - mu_low) * (_klein(photon_energy, mu, elements) @ weights)
+    xmax = np.log1p(2 * alpha)
+    tmax = _compton_max_electron_energy(photon_energy)
+    t = np.clip(channel_edges, 0.0, tmax)
+    edges = np.log1p(t / (photon_energy - t))
+    edges[t == tmax] = xmax
 
-    nodes, weights = np.polynomial.legendre.leggauss(_TOTAL_NODES)
-    total = weights @ _klein(photon_energy, nodes, elements)
-    return in_channel / total
+    # Include the unobserved tails and split at each change of slope in S(q,Z).
+    boundaries = [edges, [0.0, xmax]]
+    if elements is not None:
+        q = np.asarray(_load_scattering_function_table()["q"])
+        knots = np.log1p(2 * alpha * (q * _HC_KEV_ANGSTROM / photon_energy) ** 2)
+        boundaries.append(knots[knots < xmax])
+    grid = np.unique(np.concatenate(boundaries))
+
+    half_width = np.diff(grid) / 2
+    x = grid[:-1, None] + half_width[:, None] * (1 + _QUADRATURE_NODES)
+    k = np.exp(-x)
+    # Keep 1 - mu directly to retain small momentum transfers near the forward direction.
+    one_minus_mu = np.expm1(x) / alpha
+    kernel = 1 + k**2 - k * one_minus_mu * (2 - one_minus_mu)
+    if elements is not None:
+        kernel *= _scattering_factor(photon_energy, one_minus_mu, elements)
+    integrals = half_width * (kernel @ _QUADRATURE_WEIGHTS)
+
+    # Bin by left endpoint. The first and last buckets are outside the output grid.
+    bins = np.searchsorted(edges, grid[:-1], side="right")
+    weights = np.bincount(bins, weights=integrals, minlength=edges.size + 1)
+    return weights[1:-1] / integrals.sum()
 
 
 @u.quantity_input
@@ -245,13 +278,12 @@ def compton_scatter_matrix(
 ):
     """Estimate the single-scatter Compton contribution to a detector response.
 
-    By default, Gauss-Legendre quadrature integrates the cross-section over
-    the scattering angle cosine between each channel's recoil energy limits.
-    The limits are clipped to the physical recoil range and mapped with
-    ``mu = 1 - T / (alpha (E - T))``. Normalizing over the full angular range
-    preserves losses outside the output grid, subject to quadrature accuracy.
+    By default, Gauss-Legendre quadrature integrates in the logarithm of
+    the incident to scattered photon energy ratio. The integration splits at
+    at channel edges and scattering-function knots. Normalisation covers
+    the full recoil range, including losses outside the output grid.
     With ``ssw_compatible=True``, the legacy calculation samples a 100-bin
-    logarithmic grid at the channel centers.
+    logarithmic gird at the channel centers.
 
     Parameters
     ----------
