@@ -367,6 +367,20 @@ def test_single_output_channel():
     assert np.all(rm.eloss_matrix.value > 0)
 
 
+def test_compton_input_bin_centers():
+    edges = [1, 5, 50] * u.keV
+    probability = np.array([0.0, 1.0])
+    default = compton.compton_scatter_matrix(edges, edges, probability)
+    legacy = compton.compton_scatter_matrix(edges, edges, probability, exact=False)
+
+    # Both 5–50 and 25–30 keV have the same arithmetic center (27.5 keV).
+    narrow = compton.compton_scatter_matrix(edges, [25, 30] * u.keV, np.array([1.0]))
+    np.testing.assert_allclose(default[:, 1], narrow[:, 0])
+    assert default[0, 1] > 0
+    # At the geometric center (15.81 keV), even backscatter deposits less than 1 keV.
+    np.testing.assert_array_equal(legacy[:, 1], 0.0)
+
+
 def test_ge_escape_at_small_attenuation_ratio():
     detector = Material("Ge", 1 * u.cm, database="xcom")
     energy = 10 * u.GeV

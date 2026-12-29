@@ -161,7 +161,9 @@ def compton_scatter_matrix(
     channel_edges : `astropy.units.Quantity`
         Output (energy-loss) bin edges.
     photon_edges : `astropy.units.Quantity`
-        Input photon energy bin edges.
+        Input photon energy bin edges. The default uses arithmetic bin centers
+        to match the interaction probabilities. With ``exact=False``, the
+        Compton continuum uses geometric centers as in SSW.
     compton_probability : `numpy.ndarray`
         Probability of a Compton interaction in the detector, one per input
         photon energy bin.
@@ -181,7 +183,7 @@ def compton_scatter_matrix(
     photon_edges = photon_edges.to_value(u.keV)
     channel_edges = channel_edges.to_value(u.keV)
     photon_bins = edge_products(photon_edges)
-    photon_center = photon_bins.gmean
+    photon_center = photon_bins.mean if exact else photon_bins.gmean
 
     channel_bins = edge_products(channel_edges)
     channel_center = channel_bins.gmean

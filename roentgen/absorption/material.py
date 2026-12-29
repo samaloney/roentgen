@@ -499,8 +499,9 @@ class Response(object):
             Detector geometric area. Default 1 cm2.
         ssw_compatible : `bool`, optional
             If `True`, use the legacy ``resp_calc.pro`` calculations, including the original
-            fluorescence logarithm, which can lose precision at small ratios. In addition,
-            the Compton continuum uses ``klein.pro``'s cross-section, which has an extra factor
+            fluorescence logarithm, which can lose precision at at small ratios. The Compton
+            continuum uses geometric input bin centers instead of arithmetic centers.
+            It uses ``klein.pro``'s cross-section, which has an extra factor
             of E'/E (see `roentgen.response.compton`); the last Compton output bin is
             oversized when the maximum electron energy is above the last channel edge; the
             window/filter transmission is not applied to the Compton continuum; and peaks of
