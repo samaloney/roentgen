@@ -282,8 +282,10 @@ def compton_scatter_matrix(
     the incident to scattered photon energy ratio. The integration splits at
     at channel edges and scattering-function knots. Normalisation covers
     the full recoil range, including losses outside the output grid.
-    With ``ssw_compatible=True``, the legacy calculation samples a 100-bin
-    logarithmic gird at the channel centers.
+    With ``ssw_compatible=True``, the legacy calculation interpolates from
+    a 100-bin logarithmic grid to channel centers. Its channle probabilities
+    may sum to more or less than the interaction probability even with full
+    recoil coverage.
 
     Parameters
     ----------
@@ -303,7 +305,7 @@ def compton_scatter_matrix(
         Use the geometric photon bin centers, legacy Klein-Nishina formula
         and unclipped final channel width of ``resp_calc_compton_scatter.pro``.
         The default (`False`) uses arithmetic centers, the standard formula
-        and a width limited by the upper output edge.
+        and integrates only the part of each channel wihtin the recoil range.
 
     Returns
     -------
@@ -325,32 +327,34 @@ def compton_scatter_matrix(
     photon_center = photon_bins.gmean if ssw_compatible else photon_bins.mean
 
     channel_bins = edge_products(channel_edges)
-    channel_center = channel_bins.gmean
-    channel_width = channel_bins.width
     channel_edges_1 = channel_bins.edges_1
-    channel_edges_2 = channel_bins.edges_2
 
     n_photon_bins = photon_center.size
-    n_channel_bins = channel_width.size
+    n_channel_bins = channel_bins.width.size
     compton_matrix = np.zeros((n_channel_bins, n_photon_bins))
 
     max_electron_energy = _compton_max_electron_energy(photon_center)
-    limited_max_energy = np.minimum(max_electron_energy, channel_edges_2[1, n_channel_bins - 1])
-    max_channel_index = np.minimum(
-        _value_locate(channel_edges_1, max_electron_energy), n_channel_bins - 1
-    )
     valid_photon_bins = np.flatnonzero(max_electron_energy > channel_edges_1[0])
     if valid_photon_bins.size == 0:
         return compton_matrix
 
-    for i in range(valid_photon_bins[0], n_photon_bins):
-        if not ssw_compatible:
+    if not ssw_compatible:
+        for i in valid_photon_bins:
             compton_matrix[:, i] = (
                 _channel_fractions(photon_center[i], channel_edges_1, elements)
                 * compton_probability[i]
             )
-            continue
+        return compton_matrix
 
+    # Legacy sampling adjusts the center and width of the last populated channel.
+    channel_center = channel_bins.gmean
+    channel_width = channel_bins.width
+    channel_edges_2 = channel_bins.edges_2
+    limited_max_energy = np.minimum(max_electron_energy, channel_edges_2[1, n_channel_bins - 1])
+    max_channel_index = np.minimum(
+        _value_locate(channel_edges_1, max_electron_energy), n_channel_bins - 1
+    )
+    for i in range(valid_photon_bins[0], n_photon_bins):
         channel_center_i = channel_center.copy()
         channel_width_i = channel_width.copy()
         if max_channel_index[i] >= 0:

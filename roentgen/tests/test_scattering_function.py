@@ -242,3 +242,15 @@ def test_high_energy_cropped_channels(energy):
         fractions * energy * u.keV, [energy - 1, energy + 1] * u.keV, np.ones(1)
     )
     assert_allclose(matrix[:, 0], expected, rtol=1e-10)
+
+
+@pytest.mark.parametrize("energy", [30.0, 500.0, 1e4, 1e6, 1e8])
+@pytest.mark.parametrize("elements", [None, {31: 1.0, 33: 1.0}])
+def test_compton_rebinning_consistency(energy, elements):
+    """Integrating wide channels agrees with summing their subchannels."""
+    photons = [energy - 1, energy + 1] * u.keV
+    edges = np.linspace(0, compton_max_electron_energy(energy), 4097) * u.keV
+    probability = np.array([0.37])
+    fine = compton_scatter_matrix(edges, photons, probability, elements=elements)[:, 0]
+    coarse = compton_scatter_matrix(edges[::1024], photons, probability, elements=elements)[:, 0]
+    assert_allclose(coarse, fine.reshape(coarse.size, -1).sum(axis=1), rtol=1e-10, atol=1e-14)
