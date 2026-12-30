@@ -65,10 +65,11 @@ class _XCOMTable:
         keep = np.union1d(first, last)
 
         # The K edge is the highest-energy upward discontinuity. Some repeated
-        # gird points differ only by roundoff.
+        # grid points differ only by roundoff.
         pe = np.asarray(table["photoelectric"], dtype=float)
         jumps = pe[last] / pe[first]
         edges = np.flatnonzero((energy[first] > 1.0) & (jumps > 1) & ~np.isclose(jumps, 1))
+        self.k_edge_kev = energy[first[edges[-1]]] if edges.size else None
         self.k_jump_ratio = jumps[edges[-1]] if edges.size else None
 
         # remove repeated values and replace with the cloest but different number
