@@ -98,6 +98,17 @@ def _finish(result, scalar_input):
     return u.Quantity(result, "cm2/g")
 
 
+def _k_jump_ratio(element):
+    """Evaluate the two photoelectric fits on either side of the McMaster K edge."""
+    z = _resolve_z(element)
+    _check_element(z)
+    edge = _coef_table.loc[z]["edge3"]
+    # The upper fit includes the boundary. Use the adjacent float for the lower fit.
+    energies = np.array([np.nextafter(edge, -np.inf), edge]) * u.keV
+    below, above = photoelectric_mass_attenuation(z, energies).value
+    return above / below
+
+
 def photoelectric_mass_attenuation(element, energy):
     """
     The photeolectric mass attenuation coefficient for an element.
