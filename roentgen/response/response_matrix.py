@@ -37,6 +37,16 @@ from roentgen.util.edges import edge_products, interp_linear_extrap
 __all__ = ["ResponseMatrix"]
 
 
+def _pair_depth_rule():
+    """Map Gauss-Legendre nodes to fractional depth x = u**4 on [0, 1]."""
+    nodes, weights = np.polynomial.legendre.leggauss(32)
+    u = (nodes + 1) / 2
+    return u[:, None] ** 4, weights * 2 * u**3
+
+
+_PAIR_DEPTH_NODES, _PAIR_DEPTH_WEIGHTS = _pair_depth_rule()
+
+
 @dataclass
 class ResponseMatrix:
     """
@@ -138,22 +148,48 @@ def _deposit_peaks(matrix, edges, energy, amount):
 
 
 def _pair_escape(detector, optical_depth):
-    """Conditional probabilities for one or both 511 keV photons to escape.
+    """Calculate annihilation photon escape probabilities given pair production.
 
+    Parameters
+    ----------
+    detector : `~roentgen.absorption.material.Material`
+        Slab supplying the thickness and photoelectric attenuation at 511 keV.
+    optical_depth : `numpy.ndarray`
+        Positive dimensionless optical depths along the incident ray, one
+        per photon energy with a nonzero pair-production probability.
+
+    Returns
+    -------
+    single : `numpy.ndarray`
+        Probability of exactly one photon escaping at each incident energy.
+    double : float
+        Probability of both photons escaping, independent of incident energy.
+
+    Notes
+    -----
     Assume local charged-particle stopping and isotropic, back-to-back emission
     in an infinite slab. Approximate capture by photoelectric absorption alone.
     The angular average of exp(-tau / cos(angle)) is E2(tau). For both photons
     to escape the combined path crosses the whole slab, independent of depth.
+
+    The expected number of of escaping photons is symmetric about the midplane.
+    Fold the incident interaction density onto the front half of the slab
+    and use a fourth-power substitution to resolve the logarithmic slope
+    of E2 near either surface.
     """
     mu = detector.photoelectric_linear_attenuation_coefficient(511 * u.keV)
     tau = (mu * detector.thickness).to_value(u.one)
     double = expn(2, tau)
-    # Integrate over quantiles of the truncated first-interaction depth.
-    nodes, weights = np.polynomial.legendre.leggauss(32)
-    q = (nodes[:, None] + 1) / 2
-    depth = -np.log1p(q * np.expm1(-optical_depth)) / optical_depth
-    single = weights @ (expn(2, tau * depth) + expn(2, tau * (1 - depth))) / 2
-    return np.maximum(single - 2 * double, 0), double
+
+    # Beyond 40 optical depths either the interaction density or the escape
+    # probability is exponentially suppressed on both sides of the midplane.
+    limit = np.minimum(0.5, 40 / np.maximum(optical_depth, tau))
+    depth = limit * _PAIR_DEPTH_NODES
+    density = np.exp(-optical_depth * depth) + np.exp(-optical_depth * (1 - depth))
+    density *= optical_depth / -np.expm1(-optical_depth)
+    escapes = expn(2, tau * depth) + expn(2, tau * (1 - depth))
+    single = limit * (_PAIR_DEPTH_WEIGHTS @ (density * (escapes - 2 * double)))
+    return np.maximum(single, 0), double
 
 
 @u.quantity_input

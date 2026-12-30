@@ -532,3 +532,42 @@ def test_xcom_pair_escape_peaks(monkeypatch):
         assert counts[peak - 1] == counts[peak + 1] == 0
     legacy = response.response_matrix(edges, ssw_compatible=True)
     assert np.all(legacy.eloss_matrix[[1, 3], -1].value == 0)
+
+
+@pytest.mark.filterwarnings("error::scipy.integrate.IntegrationWarning")
+@pytest.mark.parametrize(
+    "element, thickness_cm",
+    [("Si", 0.01), ("Ge", 1.0), ("Pb", 10.0), ("Pb", 100.0)],
+)
+def test_pair_escape_matches_angular_integral(element, thickness_cm):
+    from scipy.integrate import quad
+    from scipy.special import exprel
+
+    from roentgen.response.response_matrix import _pair_escape
+
+    detector = Material(element, thickness_cm * u.cm, database="xcom")
+    tau = (
+        detector.photoelectric_linear_attenuation_coefficient(511 * u.keV) * detector.thickness
+    ).to_value(u.one)
+    # Include near-transparent slabs, equal incident and escape depths, and
+    # highly oblique incidence where interactions cluster at the entrance.
+    depths = np.array([1e-6, tau, 0.1, 5.0, 80.0, 1000.0])
+    single, double = _pair_escape(detector, depths)
+
+    # At fixed direction cosine, integrate the exponential interaction density
+    # analytically over depth. Only the isotropic direction average remains.
+    def single_at_angle(mu, depth):
+        a = tau / mu
+        front = exprel(-depth - a)
+        back = np.exp(-min(depth, a)) * exprel(-abs(depth - a))
+        return (front + back) / exprel(-depth) - 2 * np.exp(-a)
+
+    expected = [
+        quad(single_at_angle, 0, 1, args=(depth,), epsabs=1e-13, epsrel=1e-12)[0]
+        for depth in depths
+    ]
+    both = quad(lambda mu: np.exp(-tau / mu), 0, 1, epsabs=1e-13, epsrel=1e-12)[0]
+    np.testing.assert_allclose(single, expected, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(double, both, rtol=1e-10, atol=1e-12)
+    assert np.all(single >= 0) and double >= 0
+    assert np.all(single + double <= 1)
