@@ -338,3 +338,20 @@ def test_k_shell_fraction_applied_unless_ssw_compatible():
     # McMaster's Cd and Te K jump ratios are about 6.5 and 6.2
     assert_allclose(ratio[:, :4], 1 - 1 / 6.505, rtol=2e-3)
     assert_allclose(ratio[:, 4:], 1 - 1 / 6.207, rtol=2e-3)
+
+
+def test_cdte_jump_ratio_once_per_emitter(monkeypatch):
+    detector = Material({"Cd": 112.4, "Te": 127.6}, 1 * u.mm, database="mcmaster")
+    database = detector._database
+    original = database.k_jump_ratio
+    calls = []
+
+    def record(element):
+        calls.append(element)
+        return original(element)
+
+    monkeypatch.setattr(database, "k_jump_ratio", record)
+    fluorescence_escape(_ENERGY * u.keV, detector, ssw_compatible=True)
+    assert not calls
+    fluorescence_escape(_ENERGY * u.keV, detector)
+    assert sorted(calls) == ["Cd", "Te"]

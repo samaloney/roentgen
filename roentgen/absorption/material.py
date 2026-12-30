@@ -148,26 +148,16 @@ class Material(object):
         The default XCOM response sums the separately interpolated components
         to keep interaction probabilities consistent between table points.
         """
-        if self._database is get_database("nist"):
-            coefficients = [
-                attenuation.func(energy) for attenuation in self.mass_attenuation_coefficients
-            ]
-        else:
-            coefficients = [self._database.total(symbol, energy) for symbol in self.list_symbols]
+        if self._database is not get_database("nist"):
+            return self._component_mass_attenuation(self._database.total, energy)
 
-        result = np.sum(
-            np.vstack(
-                [
-                    coefficient * frac_mass
-                    for coefficient, frac_mass in zip(coefficients, self.fractional_masses)
-                ]
-            ),
-            axis=0,
-        )
-        if energy.isscalar:
-            return result[0]
-        else:
-            return result
+        coefficients = [
+            attenuation.func(energy) * fraction
+            for attenuation, fraction in zip(
+                self.mass_attenuation_coefficients, self.fractional_masses
+            )
+        ]
+        return np.sum(np.stack(coefficients), axis=0)
 
     def _component_mass_attenuation(self, component, energy):
         """Weight each element by mass and preserve the input energy shape."""

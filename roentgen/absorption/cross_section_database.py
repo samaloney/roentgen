@@ -231,9 +231,9 @@ class XrayLibDatabase(CrossSectionDatabase):
             ) from None
         z = _atomic_number(element)
         # xraylib only accepts scalar energies
-        energy_kev = np.atleast_1d(energy.to_value(u.keV)).astype(float)
+        energy_kev = np.asarray(energy.to_value(u.keV), dtype=float).ravel()
         result = np.array([getattr(xraylib, function_name)(z, e) for e in energy_kev])
-        return u.Quantity(result[0] if energy.isscalar else result, "cm2/g")
+        return u.Quantity(result, "cm2/g").reshape(energy.shape)
 
     @u.quantity_input(energy=u.keV)
     def total(self, element, energy):
@@ -298,12 +298,14 @@ class XrayDBDatabase(CrossSectionDatabase):
             raise ImportError(
                 "database='xraydb' requires the optional xraydb package: pip install xraydb"
             ) from None
-        energy_ev = np.atleast_1d(energy.to_value(u.eV)).astype(float)
+        energy_ev = np.asarray(energy.to_value(u.eV), dtype=float).ravel()
+        if not energy_ev.size:
+            return u.Quantity(np.empty(energy.shape), "cm2/g")
         # xraydb only warns and extrapolates outside its range; reject instead, like the other databases
         if np.any((energy_ev < 100) | (energy_ev > 800e3)):
             raise ValueError("The 'xraydb' database is only valid from 0.1 keV to 800 keV.")
         result = xraydb.mu_elam(_atomic_number(element), energy_ev, kind=kind)
-        return u.Quantity(result[0] if energy.isscalar else result, "cm2/g")
+        return u.Quantity(result, "cm2/g").reshape(energy.shape)
 
     @u.quantity_input(energy=u.keV)
     def total(self, element, energy):

@@ -443,18 +443,24 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False)
             pe = pe * weight
         return pe
 
-    thresholds = [_SSW_K_EDGES[element] for element in _LINE_ELEMENTS[name]]
-    if not ssw_compatible:
-        thresholds = [
-            detector._database._k_edge_kev(element, edge)
-            for element, edge in zip(_LINE_ELEMENTS[name], thresholds)
-        ]
+    line_elements = _LINE_ELEMENTS[name]
+    if ssw_compatible:
+        edges = _SSW_K_EDGES
+    else:
+        # Lines from the same emitter share a threshold and K-shell fraction.
+        emitters = dict.fromkeys(line_elements)
+        edges = {
+            element: detector._database._k_edge_kev(element, _SSW_K_EDGES[element])
+            for element in emitters
+        }
+        fractions = {
+            element: 1 - 1 / detector._database.k_jump_ratio(element) for element in emitters
+        }
+    thresholds = [edges[element] for element in line_elements]
     escape_probability, escape_line_energy = _DISPATCH[name](
         energy_kev, theta_deg, photoelectric, ssw_compatible, thresholds
     )
     if not ssw_compatible:
         # escape is linear in each line's yield weight
-        escape_probability = escape_probability * [
-            1 - 1 / detector._database.k_jump_ratio(element) for element in _LINE_ELEMENTS[name]
-        ]
+        escape_probability = escape_probability * [fractions[element] for element in line_elements]
     return escape_probability, escape_line_energy

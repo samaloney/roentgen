@@ -213,3 +213,18 @@ def test_pair_production_threshold_and_tabulated_channels():
     np.testing.assert_allclose(
         values[3:], [5.75779677e-6, 0.00446041208 + 1.07073120e-5], rtol=1e-6
     )
+
+
+def test_electron_field_pair_threshold():
+    # Isolate the electron contributoin on Ge. The nuclear
+    # channel is already open and dominates the total near 2044 keV.
+    table = _XCOMTable(32)
+    del table._pairs[1022.0]
+    energies = np.array([2043.0, 2044.0, 2045.0, 2100.0])
+    electron = table.evaluate("pair", energies)
+    np.testing.assert_array_equal(electron[:2], 0.0)
+    # The first positive Ge sample is at 2100 keV. Below it the reduced
+    # coefficient is constant, leaving only the cubic threshold factor.
+    first = 5.3259543442152335e-9
+    assert_allclose(electron[2], first * ((1 / 2045) / (56 / 2100)) ** 3, rtol=1e-10)
+    assert_allclose(electron[3], first, rtol=1e-12)
