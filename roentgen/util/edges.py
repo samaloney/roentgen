@@ -87,7 +87,7 @@ def interp_linear_extrap(x, xp, fp):
     given as ascending sample points ``xp`` with values ``fp`` at those
     points. Points below ``xp[0]``/above ``xp[-1]`` are extrapolated using
     the slope of the first/last segment, rather than clamped to
-    ``fp[0]``/``fp[-1]``.
+    ``fp[0]``/``fp[-1]``. With a single sample, all queries return its value.
 
     Parameters
     ----------
@@ -105,7 +105,9 @@ def interp_linear_extrap(x, xp, fp):
         values at ``x``.
     """
     x = np.asarray(x, dtype=float)
-    y = np.interp(x, xp, fp)
+    y = np.asarray(np.interp(x, xp, fp))
+    if len(xp) == 1:
+        return y
     below = x < xp[0]
     if np.any(below):
         slope = (fp[1] - fp[0]) / (xp[1] - xp[0])
