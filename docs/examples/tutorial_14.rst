@@ -79,8 +79,12 @@ Compre the lowest channels, where the bound-electron curev is suppressed.
 The plot normalizes each displayed column separately to compare shapes.
 For absolute count predictions, use the original matrix with the inncident
 fuence as in :doc:`tutorial_13`. Recoils below 1 keV are outside this
-plot, and the current sampling has :ref:`numerical limitations
-<response-model-limits>`.
+plot. The default response integrates each channel and normalizes over the
+full recoil range, including those omitted recoils. Only the plotting
+code divides by the sum of the displayed channels. The two unscaled
+columns can therefore have different sums even though the total Compton
+interaction probability is the same. See :ref:`response-model-limits`
+for the legacy sampling method.
 
 Psas ``scattering_function`` by keyword. Combining it with
 ``ssw_compatible=True`` raises ``ValueError`` because the legacy

@@ -69,8 +69,9 @@ in each channel. Both detectors see the the same fluence and and have the same a
     ax.legend(loc="lower left")
     plt.show()
 
-The thicker slab intercepts more incident photons. It also gives each
-annihilation phootn a longer path through germanium. Compare the height
+At the same incident fluence, the thicker slab has a higher probability
+of interaction. On average, an annihilation phootn also travels farther
+to reach a surface. Compare the height
 of the single-escape peak relaitve to teh double-escape peakk in each
 spectrum. The single-escape peak gains relative strength as capture
 becomes more likely.
@@ -80,6 +81,12 @@ A channel at an escape energy includes Conpton events, and broadening
 spreads a peak across several channels. A single channel therefore cannot
 give the escape probability. See :doc:`tutorial_13` for the distinction
 between the energy-loss and pulse-height matrices.
+
+To estimate the number of full-energy events before broadening, multiply
+``matrix.efficiency[column]`` by the fluence and detector area at normal
+incidence. This includes both photoelectric events without fluorescence
+escape and pair events with both annihilation photons captured. The
+plotted pulse-height column already includes the area factor.
 
 Dhat the slab model includes
 ----------------------------

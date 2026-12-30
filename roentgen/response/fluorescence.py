@@ -10,33 +10,33 @@ of incident to escape-line attenuation.
 
 By default, McMaster and XCOM fluorescence starts at the same photoelectric
 edge used for the jump ratio. The optional backends supply their own edges.
-With ``ssw_compatible=True``, retain the original detector thresholds or the
-generic line-list thresholds and use the original fixed mixture weights,
-including the different CdTe weights for branching, attenuation and
-the shared CsI weight for escape-line attenuation.
+With ``ssw_compatible=True``, the six McMaster detector models use the
+original SSW thresholds and fixed mixture weights, including the different
+CdTe weights for branching and attenuation and the shared CsI weight for
+escape-line attenuation.
 
-Those constants are McMaster-based, so they are only used for a detector built
-with ``database="mcmaster"``. Any other detector (including those six elements with
-another database) uses a generic model built from the same formula: for each
-element, the K lines (energies and relative intensities) share the K-shell
-fluorescence yield ω_K(Z) and are weighted by that element's share of the
-photoelectric absorption at the incident energy. The K-shell data (K edge, ω_K, lines)
-comes from the detector's own cross-section database
-(`~roentgen.absorption.cross_section_database.CrossSectionDatabase.k_shell`), so all of a
-`~roentgen.absorption.material.Material`'s numbers have one source. Databases without
-K-shell data of their own use roentgen's bundled data, ω_K from the semiempirical fit of
-Bambynek et al. [1]_ and the lines in `roentgen.lines`. The generic model retains lines at or above
+All other detectors use the generic model. Each element's K lines share
+its fluorescence yield according to their branching fractions. Both modes
+weight each element by its share of photoabsorption using the detector
+mass fractions. In compatibility mode the generic model uses the K edge
+returned by `~roentgen.absorption.cross_section_database.CrossSectionDatabase.k_shell`.
+
+For McMaster and XCOM the generic model uses the bundled lines in
+`roentgen.lines` and the semiempirical yield fit of Bambynek et al. [1]_.
+The optional backends supply their own lines and yields.
+The generic model retains lines at or above
 1 keV for McMaster and XCOM and 0.1 keV for xraylib and xraydb. Omitted
 lines do not transfer their branching fractions to the retained lines.
 xraydb warns that its attenuation data below 0.8 keV are unreliable.
 
-Only photoabsorption in the K shell can lead to K fluorescence, so (unless
-``ssw_compatible``) each element's share is multiplied by its K-shell fraction
-1 - 1/J above the K edge, J the database's K edge jump ratio
-(`~roentgen.absorption.cross_section_database.CrossSectionDatabase.k_jump_ratio`: tabulated
-by xraylib and xraydb, otherwise measured across the edge of the database's own
-photoelectric cross-section). ``fluorescence.pro`` omits it, so its escape is
-about 1/0.84 too high for Cd and Te.
+Only a K-shell vacancy can produce K fluorescence. At and above the K
+edge, the default model approximates the K-shell fraction of each
+element's photoabsorption by :math:`1 - 1/J`. The jump ratio :math:`J`
+is the photoelectric coefficient immediately above the edge divided by
+the coefficient immediately below it. The model holds this fraction
+constant above the edge. See
+`~roentgen.absorption.cross_section_database.CrossSectionDatabase.k_jump_ratio`.
+Compatibility mode omits this factor, following ``fluorescence.pro``.
 
 .. [1] Bambynek et al., Rev. Mod. Phys. 44, 716 (1972).
 """
@@ -410,7 +410,9 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False)
     -------
     escape_probability : `numpy.ndarray`
         ``(n_energy, n_lines)`` probability of fluorescence escape at each
-        line, per incident photon.
+        line, conditional on photoelectric absorption in the detector.
+        The response calculation separately accounts for window transmission
+        and the probability of photoelectric absorption.
     escape_line_energy : `astropy.units.Quantity`
         Escape line energies. When the generic model has no lines within
         the backend energy range, this array is empty and the the probability
