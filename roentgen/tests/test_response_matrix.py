@@ -590,3 +590,49 @@ def test_xcom_interaction_balance_between_table_points():
     np.testing.assert_allclose(
         response.eloss_matrix[:, -1].sum().to_value(_COUNT_AREA), expected.value, rtol=1e-10
     )
+
+
+# Regression values for 3 MeV photons through a 2 cm Al window. Derived from
+# mass-weighted XCOM coefficients and the angular integral above. The two
+# escape channels include the Compton continuum. Counts include projected area.
+@pytest.mark.parametrize(
+    "material, density, angle, total, efficiency, double_bin, single_bin",
+    [
+        ("Ge", 5.32, 0, 3.51083063, 0.004281132, 0.33353079, 0.09948968),
+        ("Ge", 5.32, 60, 2.01773434, 0.004816235, 0.19168585, 0.05754467),
+        ("CdTe", 5.85, 0, 3.77883171, 0.027434876, 0.25666947, 0.33062379),
+        ("CdTe", 5.85, 60, 2.09730797, 0.029541910, 0.14245538, 0.18669166),
+    ],
+)
+def test_pair_response_with_window(
+    material, density, angle, total, efficiency, double_bin, single_bin
+):
+    composition = _COMPOUND_DETECTORS["CdTe"][0] if material == "CdTe" else material
+    detector = Material(composition, 5 * u.cm, density=density * u.g / u.cm**3, database="xcom")
+    window = Material("Al", 2 * u.cm, database="xcom")
+    edges = [0, 1977, 1979, 2488, 2490, 2900, 2980, 2999, 3001] * u.keV
+    rm = Response(window, detector).response_matrix(edges, theta=angle * u.deg, area=7 * u.cm**2)
+    counts = rm.eloss_matrix[:, -1].to_value(_COUNT_AREA)
+    np.testing.assert_allclose(counts.sum(), total, rtol=1e-6)
+    np.testing.assert_allclose(rm.efficiency[-1], efficiency, rtol=1e-6)
+    np.testing.assert_allclose(counts[[1, 3]], [double_bin, single_bin], rtol=1e-6)
+
+
+@pytest.mark.parametrize("peak", [1978, 2489])
+def test_pair_escape_gaussian_tail(monkeypatch, peak):
+    import roentgen.response.response_matrix as module
+
+    # Isolate one escape peak. A crop starting one sigma above it retains
+    # 15.8655% of its Gaussian area even though the peak itself is outside.
+    def no_continuum(channels, photons, *args, **kwargs):
+        return np.zeros((len(channels) - 1, len(photons) - 1))
+
+    monkeypatch.setattr(module, "compton_scatter_matrix", no_continuum)
+    response = Response(Stack([]), Material("Ge", 5 * u.cm, database="xcom"))
+    edges = [0, peak - 2, peak + 1, peak + 10, 2999, 3001] * u.keV
+    full = response.response_matrix(edges)
+    cropped = response.response_matrix(edges, edges[2:4], fwhm=lambda e: 2.36 * u.keV)
+    peak_area = full.eloss_matrix[1, -1]
+    assert peak_area.value > 0
+    assert cropped.eloss_matrix[0, -1].value == 0
+    np.testing.assert_allclose(cropped.pulse_height_matrix[0, -1], 0.158655254 * peak_area)
