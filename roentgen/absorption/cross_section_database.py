@@ -102,6 +102,10 @@ class CrossSectionDatabase:
         one source."""
         return lines.k_shell(_atomic_number(element))
 
+    def _k_edge_kev(self, element, line_edge_kev):
+        """Use the line-data threshold unless attenuation has a separate K edge."""
+        return line_edge_kev
+
     def k_jump_ratio(self, element):
         """Return the photoelectric K-edge jump ratio.
 
@@ -156,6 +160,9 @@ class McMasterDatabase(CrossSectionDatabase):
 
     name = "mcmaster"
 
+    def _k_edge_kev(self, element, line_edge_kev):
+        return mcmaster._k_edge_kev(element)
+
     def _k_jump_ratio(self, element):
         return mcmaster._k_jump_ratio(element)
 
@@ -177,6 +184,12 @@ class XCOMDatabase(CrossSectionDatabase):
     ``use_xcom`` path)."""
 
     name = "xcom"
+
+    def _k_edge_kev(self, element, line_edge_kev):
+        edge = xcom._get_table(_atomic_number(element)).k_edge_kev
+        if edge is None:
+            raise ValueError(f"No XCOM K edge for {element}.")
+        return edge
 
     def _k_jump_ratio(self, element):
         return xcom._get_table(_atomic_number(element)).k_jump_ratio

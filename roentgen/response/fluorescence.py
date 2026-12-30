@@ -8,7 +8,10 @@ is weighted by its mass fraction in the detector. The same composition
 determines the emitting element's share of photoabsorption and the ratio
 of incident to escape-line attenuation.
 
-With ``ssw_compatible=True``, use the original fixed mixture weights,
+By default, McMaster and XCOM fluorescence starts at the same photoelectric
+edge used for the jump ratio. The optional backends supply their own edges.
+With ``ssw_compatible=True``, retain the original detector thresholds or the
+generic line-list thresholds and use the original fixed mixture weights,
 including the different CdTe weights for branching, attenuation and
 the shared CsI weight for escape-line attenuation.
 
@@ -24,8 +27,8 @@ comes from the detector's own cross-section database
 K-shell data of their own use roentgen's bundled data, ω_K from the semiempirical fit of
 Bambynek et al. [1]_ and the lines in `roentgen.lines`. The generic model retains lines at or above
 1 keV for McMaster and XCOM and 0.1 keV for xraylib and xraydb. Omitted
-lines do not transfer their branching fractions to the the retained lines.
-xraydb warns that its attenuation data blow 0.8 keV are unreliable.
+lines do not transfer their branching fractions to the retained lines.
+xraydb warns that its attenuation data below 0.8 keV are unreliable.
 
 Only photoabsorption in the K shell can lead to K fluorescence, so (unless
 ``ssw_compatible``) each element's share is multiplied by its K-shell fraction
@@ -121,10 +124,9 @@ def _finalise(
     return escape_probability, u.Quantity(escape_line_energy, u.keV)
 
 
-def _ge(energy_kev, theta_deg, photoelectric, ssw_compatible):
+def _ge(energy_kev, theta_deg, photoelectric, ssw_compatible, k_edge_energy):
     incident_weighted_pe = photoelectric("Ge", energy_kev)
     escape_line_energy = [9.87, 10.98]
-    k_edge_energy = [11.1, 11.1]
     escape_weighted_pe = photoelectric("Ge", escape_line_energy)
     yield_weight = np.tile([0.471, 0.0691], (energy_kev.size, 1))
     return _finalise(
@@ -139,10 +141,9 @@ def _ge(energy_kev, theta_deg, photoelectric, ssw_compatible):
     )
 
 
-def _si(energy_kev, theta_deg, photoelectric, ssw_compatible):
+def _si(energy_kev, theta_deg, photoelectric, ssw_compatible, k_edge_energy):
     incident_weighted_pe = photoelectric("Si", energy_kev)
     escape_line_energy = [1.839 - 0.118]
-    k_edge_energy = [1.839]
     escape_weighted_pe = photoelectric("Si", escape_line_energy)
     yield_weight = np.tile([0.03], (energy_kev.size, 1))
     return _finalise(
@@ -157,14 +158,13 @@ def _si(energy_kev, theta_deg, photoelectric, ssw_compatible):
     )
 
 
-def _nai(energy_kev, theta_deg, photoelectric, ssw_compatible):
+def _nai(energy_kev, theta_deg, photoelectric, ssw_compatible, k_edge_energy):
     pe_na = photoelectric("Na", energy_kev, 23.0)
     pe_i = photoelectric("I", energy_kev, 126.9)
     incident_weighted_pe = pe_na + pe_i
     iodine_fraction = pe_i / incident_weighted_pe
 
     escape_line_energy = [29.0]
-    k_edge_energy = [33.2]
     escape_weighted_pe = [
         photoelectric("Na", escape_line_energy, 23.0)[0]
         + photoelectric("I", escape_line_energy, 126.9)[0]
@@ -183,7 +183,7 @@ def _nai(energy_kev, theta_deg, photoelectric, ssw_compatible):
     )
 
 
-def _csi(energy_kev, theta_deg, photoelectric, ssw_compatible):
+def _csi(energy_kev, theta_deg, photoelectric, ssw_compatible, k_edge_energy):
     pe_cs = photoelectric("Cs", energy_kev, 132.9)
     pe_i = photoelectric("I", energy_kev, 126.9)
     incident_weighted_pe = pe_cs + pe_i
@@ -191,7 +191,6 @@ def _csi(energy_kev, theta_deg, photoelectric, ssw_compatible):
     iodine_fraction = pe_i / incident_weighted_pe
 
     escape_line_energy = [30.2, 29.0]
-    k_edge_energy = [36.0, 33.2]
     escape_cs = photoelectric("Cs", escape_line_energy)
     escape_i = photoelectric("I", escape_line_energy)
     escape_weighted_pe = escape_cs + escape_i
@@ -212,7 +211,7 @@ def _csi(energy_kev, theta_deg, photoelectric, ssw_compatible):
     )
 
 
-def _cdte(energy_kev, theta_deg, photoelectric, ssw_compatible):
+def _cdte(energy_kev, theta_deg, photoelectric, ssw_compatible, k_edge_energy):
     # NOTE: fluorescence.pro's CdTe branch broadcasts mu0/mu1 to (num, 8)
     # arrays and then indexes them in the shared kp loop with a bare scalar
     # `mu0[i]`.
@@ -238,7 +237,6 @@ def _cdte(energy_kev, theta_deg, photoelectric, ssw_compatible):
     te_line_weights = 0.875 * te_line_weights / te_line_weights.sum()
 
     escape_line_energy = [22.9841, 23.1736, 26.09, 26.684, 27.2, 27.47, 31.0, 31.7]
-    k_edge_energy = [26.711] * 4 + [31.813] * 4
 
     def cdte_mixture_pe(x):
         return photoelectric("Cd", x, 112.4) + photoelectric("Te", x, 127.6)
@@ -261,7 +259,7 @@ def _cdte(energy_kev, theta_deg, photoelectric, ssw_compatible):
     )
 
 
-def _sxs(energy_kev, theta_deg, photoelectric, ssw_compatible):
+def _sxs(energy_kev, theta_deg, photoelectric, ssw_compatible, k_edge_energy):
     pe_xe = photoelectric("Xe", energy_kev, 0.9, 131.3)
     pe_c = photoelectric("C", energy_kev, 0.1, 12.0)
     pe_o = photoelectric("O", energy_kev, 0.1, 32.0)
@@ -269,7 +267,6 @@ def _sxs(energy_kev, theta_deg, photoelectric, ssw_compatible):
     xenon_fraction = pe_xe / incident_weighted_pe
 
     escape_line_energy = [29.6]
-    k_edge_energy = [34.58]
     escape_weighted_pe = [
         photoelectric("Xe", escape_line_energy, 0.9, 131.3)[0]
         + photoelectric("C", escape_line_energy, 0.1, 12.0)[0]
@@ -298,6 +295,17 @@ _DISPATCH = {
     "SXS": _sxs,
 }
 
+
+# Original fluorescence.pro thresholds in keV, used only in compatibility mode.
+_SSW_K_EDGES = {
+    "Ge": 11.1,
+    "Si": 1.839,
+    "I": 33.2,
+    "Cs": 36.0,
+    "Cd": 26.711,
+    "Te": 31.813,
+    "Xe": 34.58,
+}
 
 # element of each escape line of the fluorescence.pro blocks above
 _LINE_ELEMENTS = {
@@ -353,6 +361,7 @@ def _generic(energy_kev, detector, theta_deg, ssw_compatible):
         element_pe = detector._database.photoelectric(symbol, energy).to_value("cm2/g")
         element_share = element_pe * mass_fraction / incident_pe
         if not ssw_compatible:
+            k_edge = detector._database._k_edge_kev(symbol, k_edge)
             element_share = element_share * (1 - 1 / detector._database.k_jump_ratio(symbol))
         for line, branch in zip(energies, branching):
             line_energy.append(line)
@@ -434,8 +443,14 @@ def fluorescence_escape(energy, detector, theta=0 * u.deg, ssw_compatible=False)
             pe = pe * weight
         return pe
 
+    thresholds = [_SSW_K_EDGES[element] for element in _LINE_ELEMENTS[name]]
+    if not ssw_compatible:
+        thresholds = [
+            detector._database._k_edge_kev(element, edge)
+            for element, edge in zip(_LINE_ELEMENTS[name], thresholds)
+        ]
     escape_probability, escape_line_energy = _DISPATCH[name](
-        energy_kev, theta_deg, photoelectric, ssw_compatible
+        energy_kev, theta_deg, photoelectric, ssw_compatible, thresholds
     )
     if not ssw_compatible:
         # escape is linear in each line's yield weight
