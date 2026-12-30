@@ -571,3 +571,22 @@ def test_pair_escape_matches_angular_integral(element, thickness_cm):
     np.testing.assert_allclose(double, both, rtol=1e-10, atol=1e-12)
     assert np.all(single >= 0) and double >= 0
     assert np.all(single + double <= 1)
+
+
+def test_xcom_interaction_balance_between_table_points():
+    detector = Material("Pb", 1 * u.cm, database="xcom")
+    energy = 1174.5 * u.keV
+    edges = [0, 1174, 1175] * u.keV
+    response = Response(Stack([]), detector).response_matrix(edges)
+    depositing = (
+        detector.photoelectric_linear_attenuation_coefficient(energy)
+        + detector.compton_linear_attenuation_coefficient(energy)
+        + detector.pair_linear_attenuation_coefficient(energy)
+    )
+    total = depositing + detector.rayleigh_linear_attenuation_coefficient(energy)
+    # This energy distinguishes the component sum from the interpolated total.
+    assert abs((total / detector.linear_attenuation_coefficient(energy)).value - 1) > 1e-3
+    expected = -np.expm1(-(total * detector.thickness).to_value(u.one)) * depositing / total
+    np.testing.assert_allclose(
+        response.eloss_matrix[:, -1].sum().to_value(_COUNT_AREA), expected.value, rtol=1e-10
+    )

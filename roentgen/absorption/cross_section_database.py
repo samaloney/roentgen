@@ -92,6 +92,12 @@ class CrossSectionDatabase:
             "Construct the Material with a database that provides components (e.g. 'mcmaster', 'xcom', 'xraylib', 'xraydb')."
         )
 
+    def pair(self, element, energy):
+        """Combined nuclear- and electron-field pair production in cm**2/g."""
+        raise NotImplementedError(
+            f"The '{self.name}' database does not provide pair production. Use database='xcom'."
+        )
+
     def k_shell(self, element):
         """K-shell data used for fluorescence escape: ``(k_edge, fluorescence_yield,
         line_energies, line_intensities)``, the K edge and line energies as

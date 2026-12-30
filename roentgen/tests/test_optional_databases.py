@@ -23,7 +23,7 @@ def test_components_sum_to_total(database):
     parts = (
         fe.photoelectric_mass_attenuation_coefficient(_ENERGY)
         + fe.compton_mass_attenuation_coefficient(_ENERGY)
-        + get_database(database).rayleigh("Fe", _ENERGY)
+        + fe.rayleigh_mass_attenuation_coefficient(_ENERGY)
     )
     assert_allclose(total.to_value("cm2/g"), parts.to_value("cm2/g"), rtol=1e-6)
 

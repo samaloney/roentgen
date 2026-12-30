@@ -335,19 +335,16 @@ def _compute_response_matrix(
     ).to_value(1 / u.cm)
     total_coefficient = photoelectric_coefficient + compton_coefficient
     pair_coefficient = np.zeros_like(total_coefficient)
-    database = detector._database
-    if database.name == "xcom" and not ssw_compatible:
-
-        def mixture(component):
-            mass = sum(
-                fraction * component(symbol, ein_center_quantity)
-                for symbol, fraction in zip(detector.list_symbols, detector.fractional_masses)
-            )
-            return (mass * detector.density).to_value(1 / u.cm)
-
+    if not ssw_compatible and detector._database.name == "xcom":
+        # Sum the interpolated components so the interaction fractions sum to one.
         # Rayleigh removes the photon from the primary beam without a pulse.
-        pair_coefficient = mixture(database.pair)
-        total_coefficient += mixture(database.rayleigh) + pair_coefficient
+        pair_coefficient = detector.pair_linear_attenuation_coefficient(
+            ein_center_quantity
+        ).to_value(1 / u.cm)
+        rayleigh_coefficient = detector.rayleigh_linear_attenuation_coefficient(
+            ein_center_quantity
+        ).to_value(1 / u.cm)
+        total_coefficient += rayleigh_coefficient + pair_coefficient
     detector_thickness_cm = detector.thickness.to_value(u.cm)
     # resp_calc.pro caps the optical depth at 40 to avoid float32 overflow, which makes no
     # difference in double precision: exp(-40) is below machine epsilon
