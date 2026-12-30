@@ -199,7 +199,29 @@ def incoherent_mass_attenuation(element, energy):
 
 
 def pair_mass_attenuation(element, energy):
-    """Combined nuclear- and electron-field pair production in cm²/g."""
+    """Return the combined nuclear- and electron-field pair attenuation.
+
+    Parameters
+    ----------
+    element : str or int
+        Element symbol, name or atomic number.
+    energy : `astropy.units.Quantity`
+        Photon energies from 1 keV to 100 GeV.
+
+    Returns
+    -------
+    `astropy.units.Quantity`
+        Pair-production mass attenuation coefficient in cm²/g.
+
+    Notes
+    -----
+    Each contribution vanishes at and below its threshold (1022 keV for
+    the nuclear field and 2044 keV for the electron field). Above threshold,
+    the interpolator divides out ``(1 - threshold / energy)**3``, interpolates
+    the reduced coefficient in log-log space and restores the factor.
+    Between threshold and the first positive sample it holds the reduced
+    coefficient at that sample's value.
+    """
     return _evaluate(element, energy, "pair")
 
 

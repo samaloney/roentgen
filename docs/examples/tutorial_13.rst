@@ -150,14 +150,20 @@ normalization separately on a 100-bin logarithmic grid starting at 0.1 keV.
 Even with full coverage, the sum can be too high or too low, especially
 on coarse grids.
 
-**High-energy XCOM response.** In both modes, the detector model currently
-includes only photoelectric absorption and incoherent Compton scattering.
-Above the nuclear pair-production threshold (about 1.022 MeV), omitting
-pair production can change both the interaction probabilities and the
-spectrum. The planned XCOM update will include Rayleigh scattering as a
-loss, pair production, and peaks from the escape of one or both 511 keV
-annihilation photons. Until then, avoid quantitative predictions where
-these processes matter.
+**K-shell fluorescence.** Only a K-shell vacancy can produce a K line.
+Above the edge, the default model approximates the K-shell fraction of
+photoabsorption by :math:`1 - 1/J`, where :math:`J` is the ratio of
+photoelectric attenuation immediately above and below the edge. This
+approximation treats the fraction as constant with incident energy.
+See :doc:`/guide/databases` for the sources of the edge and line data.
+
+**High-energy XCOM response.** With ``database="xcom"``, the default
+detector model includes Rayleigh scattering as a zero-deposit loss and
+pair production with annihilation escape. It assumes local stopping of
+charged particles and photoelectric capture of the annihilation photons
+in an infinite slab. It omits secondary scattering and lateral escape.
+The attenuation tables extend to 100 GeV, but these approximations limit
+the accuracy of predicted peak areas. See :doc:`tutorial_15` for an example.
 
 .. _response-ssw-compatibility:
 
@@ -191,6 +197,21 @@ changing the detector or window databases. For the closest comparison, use
    * - Window transmission
      - Applied to all components
      - Omitted from the Compton continuum
+   * - Rayleigh scattering in the XCOM detector
+     - Removes photons from the beam without a pulse
+     - Omitted
+   * - Pair production in the XCOM detector
+     - Includes nuclear and electron fields, with full-energy and
+       single- and double-escape peaks
+     - Omitted, including annihilation escape peaks
+   * - K-edge threshold
+     - Uses the attenuation edge for McMaster and XCOM, or the optional
+       backend's K-shell edge
+     - Uses the original SSW thresholds for the six McMaster detector
+       types and the line-data thresholds for the generic model
+   * - K-shell fraction
+     - Multiplies the emitting element's photoelectric share by :math:`1 - 1/J`
+     - Omits the correction
    * - Fluorescence weighting
      - Detector mass fractions at incident and escape energies
      - Fixed proportions for the six SSW detector types with McMaster only
@@ -214,13 +235,13 @@ in compatibility mode.
 When you supply ``fwhm``, use ``pulse_height_matrix`` for the complete
 broadened response. In default mode, ``pulse_shape`` acts only on the binned
 Compton continuum. Multiplying it by ``eloss_matrix`` cannot generally
-recover the original paek positions or tails from outside teh grid.
-The legacy calculation uses ``pulse_shape @ eloss_matrix`` for all componenst.
+recover the original peak positions or tails from outside the grid.
+The legacy calculation uses ``pulse_shape @ eloss_matrix`` for all components.
 
-Teh following example illustrates the effects of windwo transmission and a
-restricted output range. The input grdi reaches 150 keV and the output grid
-endss near 100 keV. Comparnig photon indices of 1.5 and 4 shows how the
-number of potons abvoe the output range affects the two calculations.
+The following example illustrates the effects of window transmission and a
+restricted output range. The input grid reaches 150 keV and the output grid
+ends near 100 keV. Comparing photon indices of 1.5 and 4 shows how photons
+above the output range affect the two calculations.
 
 .. plot::
     :context: close-figs
@@ -268,8 +289,8 @@ The spilled photopeaks are clearer in the response to a single photon above the
 output range. The default has no photopeak for a 120 keV photon, only its
 Compton continuum (ending at the Compton edge near 38 keV) and the K-shell
 escape peaks near 88-97 keV that land in range. SSW adds the
-photopeak near the bottom of the output range, around 5 keV, so its column
-carries about ten times as many counts as the default's:
+photopeak near the bottom of the output range, around 5 keV, increasing
+the total counts in that column.
 
 .. plot::
     :context: close-figs

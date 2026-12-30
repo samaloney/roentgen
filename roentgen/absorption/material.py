@@ -550,7 +550,7 @@ class Response(object):
         pair production with full-energy and single and double escape peaks.
         The slab model assumes local charged-particle stopping and photoelectric
         capture of annihilation photons, neglecting lateral escape and secondary
-        scattering.
+        scattering. See :doc:`/examples/tutorial_15` for a 3 MeV example.
 
         .. warning::
             With ``ssw_compatible=True``, the response omits Rayleigh losses
@@ -598,8 +598,11 @@ class Response(object):
             ``smatrix`` in ct cm2 / (ph keV), so
             ``pulse_height_matrix @ (flux * np.diff(ein) * exposure)`` is counts
             per output bin for a flux density in ph / (keV s cm2).
-            ``efficiency`` and ``pulse_shape`` are dimensionless. By default,
-            ``pulse_shape`` broadens only the binned Compton continuum.
+            ``efficiency`` is the full-energy probability after window transmission,
+            before area scaling, channel selection and broadening. For the default
+            XCOM model it includes pair events with both annihilation photons
+            captured. In this mode, the dimensionless ``pulse_shape`` matrix
+            broadens only the binned Compton continuum.
             Use ``pulse_height_matrix`` for the full broadened response.
 
         Raises

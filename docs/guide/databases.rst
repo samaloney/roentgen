@@ -3,7 +3,7 @@ Choosing a cross-section database
 
 Set ``database`` on each ``Material``. A window and a detector can use
 different databases. For transmission through a named compound, start with
-the default ``"nist"`` tables. For a a detector response, choose a source
+the default ``"nist"`` tables. For a detector response, choose a source
 that separates photoelectric absorption and Compton scattering.
 
 .. list-table:: Data sources and attenuation ranges
@@ -80,7 +80,7 @@ with xraydb, or use ``"xcom"`` with the base installation.
     print(silicon.compton_mass_attenuation_coefficient(energies))
 
 For a compound detector, supply relative masses and the bulk density.
-Here the Be window uses teh default NIST tables. The detector uses xraydb
+Here the Be window uses the default NIST tables. The detector uses xraydb
 for both attenuation and K-shell data.
 
 .. code-block:: python
@@ -95,20 +95,58 @@ for both attenuation and K-shell data.
     matrix = response.response_matrix(edges, fwhm=lambda energy: 1 * u.keV)
     print(matrix.pulse_height_matrix.shape)  # (6, 6)
 
+Scattering and pair production
+------------------------------
+
+Use ``rayleigh_mass_attenuation_coefficient`` for coherent scattering
+with any of the four component databases. Only XCOM provides
+``pair_mass_attenuation_coefficient``, which combines nuclear- and
+electron-field pair production. The corresponding linear coefficients
+include the material density.
+
+.. code-block:: python
+
+    import astropy.units as u
+    from roentgen.absorption import Material
+
+    ge = Material("Ge", 5 * u.cm, database="xcom")
+    energies = [1, 1.5, 3] * u.MeV
+    print(ge.rayleigh_linear_attenuation_coefficient(energies).to("1/cm"))
+    print(ge.pair_linear_attenuation_coefficient(energies).to("1/cm"))
+
+The pair coefficient is zero at 1 MeV. At 1.5 MeV only the nuclear field
+contributes. At 3 MeV both channels contribute.
+
+For transmission and absorption, XCOM interpolates the tabulated total.
+The default detector response sums the separately interpolated components
+so that their interaction fractions sum to one. Between table points
+the two totals can differ. Some bundled SolarSoft coefficients vary
+sharply between nearby points, for example the coherent scattering
+coefficient of selenium near 12 keV. Check the underlying coefficients
+when interpreting features in those regions.
+
 Fluorescence data and line cutoffs
 ----------------------------------
 
-McMaster uses the SolarSoft line constatns for Ge, Si, NaI, CsI, CdTe
+McMaster uses the SolarSoft line constants for Ge, Si, NaI, CsI, CdTe
 and SXS. The generic model uses the selected backend's K-shell data,
 falling back to bundled atomic data for McMaster and XCOM.
 
 A line must lie within the attenuation range of the detector material.
 The generic model retains lines from 1 keV for McMaster and XCOM and
 from 0.1 keV for xraylib and xraydb. For example, carbon's K lines near
-0.28 keV contrbiute only with the optional backends. Filtering a line
-leaves the lther branching fractions unchanged. If all lines fall below
-the cutoff, the model returns no escape peaks. Missing in-range linw daa
+0.28 keV contribute only with the optional backends. Filtering a line
+leaves the other branching fractions unchanged. If all lines fall below
+the cutoff, the model returns no escape peaks. Missing in-range line data
 or unavailable attenuation fits can still raise ``ValueError``.
 
-Continue with :doc:`/examples/tutorial_13` for teh response matrices or
-:doc:`/examples/tutorial_14` for the optional bound-electron correction.
+The default calculation uses the same K edge for activation and for the
+jump ratio. McMaster uses the boundary between the adjacent photoelectric
+fits. XCOM uses the two sides of the tabulated discontinuity. The optional
+backends provide their own K edges and jump ratios. The
+:ref:`SSW compatibility mode <response-ssw-compatibility>` retains the
+legacy thresholds and omits the jump-ratio correction.
+
+See :doc:`/examples/tutorial_13` for response matrices,
+:doc:`/examples/tutorial_14` for the bound-electron correction and
+:doc:`/examples/tutorial_15` for high-energy XCOM escape peaks.
