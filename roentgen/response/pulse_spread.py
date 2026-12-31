@@ -44,13 +44,25 @@ def _resolution_sigma(energy, fwhm_func):
         Gaussian standard deviations in keV, broadcast to the shape of
         ``energy`` as a read-only view.
 
+    Raises
+    ------
+    ValueError
+        If the FWHM is not finite and positive at every energy.
+
     Notes
     -----
     Both response modes divide the FWHM by 2.36 to match the conversion
     used in SSW's ``pulse_spread.pro``.
     """
     sigma = fwhm_func(energy * u.keV).to_value(u.keV) / _FWHM_TO_SIGMA
-    return np.broadcast_to(sigma, energy.shape)
+    sigma = np.broadcast_to(sigma, energy.shape)
+    invalid = ~(np.isfinite(sigma) & (sigma > 0))
+    if np.any(invalid):
+        raise ValueError(
+            "fwhm must be finite and positive at every deposited energy, "
+            f"but is not at {energy[invalid][0]:.4g} keV"
+        )
+    return sigma
 
 
 def _broaden_peaks(matrix, edges, energy, amount, fwhm_func):

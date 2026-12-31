@@ -357,6 +357,44 @@ def test_scalar_fwhm_matches_constant_array(ssw_compatible):
     np.testing.assert_allclose(scalar.pulse_height_matrix, vector.pulse_height_matrix)
 
 
+@pytest.mark.parametrize("theta", [90.1, 120, 180, -120, np.nan, np.inf, [0, 30]])
+def test_response_matrix_rejects_invalid_theta(theta):
+    response = Response(Stack([]), _make_detector("Ge", 0.5))
+    with pytest.raises(ValueError, match="theta must be a scalar angle"):
+        response.response_matrix([10, 20, 40] * u.keV, theta=theta * u.deg)
+
+
+def test_response_matrix_theta_limits():
+    response = Response(Stack([]), _make_detector("Ge", 0.5))
+    edges = [10, 20, 40] * u.keV
+    grazing = response.response_matrix(edges, theta=90 * u.deg)
+    np.testing.assert_allclose(grazing.eloss_matrix.value, 0, atol=1e-12)
+    plus, minus = (response.response_matrix(edges, theta=t * u.deg) for t in (60, -60))
+    np.testing.assert_allclose(plus.eloss_matrix, minus.eloss_matrix)
+
+
+@pytest.mark.parametrize("ssw_compatible", [False, True])
+@pytest.mark.parametrize("fwhm", [np.nan, np.inf, -1.0, 0.0])
+def test_response_matrix_rejects_invalid_fwhm(fwhm, ssw_compatible):
+    response = Response(Stack([]), _make_detector("Ge", 0.5))
+    with pytest.raises(ValueError, match="fwhm must be finite and positive"):
+        response.response_matrix(
+            [10, 20, 40] * u.keV, fwhm=lambda energy: fwhm * u.keV, ssw_compatible=ssw_compatible
+        )
+
+
+@pytest.mark.filterwarnings("ignore:invalid value encountered in sqrt")
+def test_fwhm_invalid_only_at_escape_energy():
+    # The model is valid across the output grid, but not at the 11.15 - 9.87 = 1.28 keV
+    # deposit left by a Ge K-alpha escape.
+    response = Response(Stack([]), _make_detector("Ge", 0.5))
+    with pytest.raises(ValueError, match=r"1\.28 keV"):
+        response.response_matrix(
+            [5, 11.1, 11.2, 20] * u.keV,
+            fwhm=lambda energy: np.sqrt(-0.1 + 0.05 * energy.value) * u.keV,
+        )
+
+
 def test_single_output_channel():
     response = Response(
         Material("Be", 1 * u.mm, database="mcmaster"),

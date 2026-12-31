@@ -498,7 +498,8 @@ class Response(object):
             If not given, no resolution broadening is applied
             (``pulse_height_matrix`` and ``smatrix`` will be `None`).
         theta : `astropy.units.Quantity`, optional
-            Angle of incidence from the detector normal. Default 0 deg.
+            Angle of incidence from the detector normal, a scalar from -90 to 90 deg.
+            Default 0 deg.
         area : `astropy.units.Quantity`, optional
             Detector geometric area. Default 1 cm2.
         ssw_compatible : `bool`, optional
@@ -523,6 +524,8 @@ class Response(object):
         ValueError
             If the energy edges are invalid or ``edges_out`` is not a subset of
             ``edges_in``. The subset requirement also applies with ``ssw_compatible=True``.
+            Also raised if ``theta`` is out of range, or if ``fwhm`` is not finite and
+            positive at every deposited energy where it is evaluated.
         """
         for name, edges in (("edges_in", edges_in), ("edges_out", edges_out)):
             # The default output grid is the already validated input grid.
@@ -554,6 +557,10 @@ class Response(object):
                     "edges_out must be a subset of edges_in: every output bin edge "
                     "must coincide with an input bin edge"
                 )
+
+        # Negated so that NaN is rejected too.
+        if not theta.isscalar or not abs(theta.to_value(u.deg)) <= 90:
+            raise ValueError("theta must be a scalar angle between -90 and 90 deg")
 
         from roentgen.response.response_matrix import _compute_response_matrix
 
