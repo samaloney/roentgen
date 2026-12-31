@@ -110,5 +110,12 @@ leaves the lther branching fractions unchanged. If all lines fall below
 the cutoff, the model returns no escape peaks. Missing in-range linw daa
 or unavailable attenuation fits can still raise ``ValueError``.
 
+The default calculation uses the same K edge for activation and for the
+jump ratio. McMaster uses the boundary between the adjacent photoelectric
+fits. XCOM uses the two sides of the tabulated discontinuity. The optional
+backends provide their own K edges and jump ratios. The
+:ref:`SSW compatibility mode <response-ssw-compatibility>` retains the
+legacy thresholds and omits the jump-ratio correction.
+
 Continue with :doc:`/examples/tutorial_13` for teh response matrices or
 :doc:`/examples/tutorial_14` for the optional bound-electron correction.

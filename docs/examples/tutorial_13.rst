@@ -150,6 +150,13 @@ normalization separately on a 100-bin logarithmic grid starting at 0.1 keV.
 Even with full coverage, the sum can be too high or too low, especially
 on coarse grids.
 
+**K-shell fluorescence.** Only a K-shell vacancy can produce a K line.
+Above the edge, the default model approximates the K-shell fraction of
+photoabsorption by :math:`1 - 1/J`, where :math:`J` is the ratio of
+photoelectric attenuation immediately above and below the edge. This
+approximation treats the fraction as constant with incident energy.
+See :doc:`/guide/databases` for the sources of the edge and line data.
+
 **High-energy XCOM response.** In both modes, the detector model currently
 includes only photoelectric absorption and incoherent Compton scattering.
 Above the nuclear pair-production threshold (about 1.022 MeV), omitting
@@ -191,6 +198,14 @@ changing the detector or window databases. For the closest comparison, use
    * - Window transmission
      - Applied to all components
      - Omitted from the Compton continuum
+   * - K-edge threshold
+     - Uses the attenuation edge for McMaster and XCOM, or the optional
+       backend's K-shell edge
+     - Uses the original SSW thresholds for the six McMaster detector
+       types and the line-data thresholds for the generic model
+   * - K-shell fraction
+     - Multiplies the emitting element's photoelectric share by :math:`1 - 1/J`
+     - Omits the correction
    * - Fluorescence weighting
      - Detector mass fractions at incident and escape energies
      - Fixed proportions for the six SSW detector types with McMaster only
