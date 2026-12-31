@@ -1,6 +1,6 @@
 """
 Compton scattering physics: the Klein-Nishina differential cross-section and
-the single-Compton-scatter contribuion to a detector response matrix.
+the single-Compton-scatter contribution to a detector response matrix.
 
 Port of SSW's ``klein.pro``, ``klein_elctrn.pro``,
 ``compton_max_electron_energy.pro``, and ``resp_calc_compton_scatter.pro``.
@@ -22,6 +22,7 @@ low-momentum-transfer scattering, more significant at low energy / high Z).
 The tabulated data (z=1-98, see :download:`scripts/extract_scattering_function.py
 <../../scripts/extract_scattering_function.py>`) is independent of the
 cross-section database used for the interaction probabilities.
+See :doc:`/examples/tutorial_14` for a comparison of the two continua.
 """
 
 from functools import cache
@@ -47,10 +48,8 @@ _FINE_GRID_MIN_ENERGY = 0.1  # keV
 _FINE_GRID_MAX_MARGIN = 1.02
 _FINE_GRID_EDGES = 101
 
-# Gauss-Legendre nodes for the exact path: per output channel, and over the whole -1 <= mu <= 1
-# range for the normalisation (more, since S(q,Z) is only piecewise smooth)
-_CHANNEL_NODES = 12
-_TOTAL_NODES = 128
+# Reuse one rule for every smooth interval, independent of photon energy.
+_QUADRATURE_NODES, _QUADRATURE_WEIGHTS = np.polynomial.legendre.leggauss(16)
 
 _SCATTERING_FUNCTION_FILE = roentgen._data_directory / "incoherent_scattering_function.csv"
 
@@ -94,10 +93,10 @@ def incoherent_scattering_function(z, q):
     return np.where(q < table_q[0], table_s[0] * (q / table_q[0]) ** 2, s)
 
 
-def _scattering_factor(photon_energy, mu, elements):
+def _scattering_factor(photon_energy, one_minus_mu, elements):
     """S(q,Z) averaged over ``elements`` per electron, so it multiplies a per-electron
     Klein-Nishina cross-section."""
-    q = photon_energy / _HC_KEV_ANGSTROM * np.sqrt((1.0 - mu) / 2.0)
+    q = photon_energy / _HC_KEV_ANGSTROM * np.sqrt(one_minus_mu / 2.0)
     atoms = sum(
         weight * incoherent_scattering_function(z, q << (1 / u.angstrom))
         for z, weight in elements.items()
@@ -163,7 +162,7 @@ def _klein(photon_energy, mu, elements=None, exact=True):
         * (1.0 + alpha_one_minus_mu**2 / one_plus_mu2 / one_plus_alpha_term)
     )
     if elements is not None:
-        result = result * _scattering_factor(photon_energy, mu, elements)
+        result = result * _scattering_factor(photon_energy, one_minus_mu, elements)
     return result
 
 
@@ -213,24 +212,59 @@ def _value_locate(edges_1d, values):
 
 
 def _channel_fractions(photon_energy, channel_edges, elements):
-    """Fraction of the Compton cross-section of ``photon_energy`` that lands in each channel.
+    r"""Integrate the Compton probability in each recoil energy channel.
 
-    Each channel edge T maps to the scattering angle mu = 1 - T / (alpha (E - T)), so the
-    cross-section integrated over mu between the two edges is the probability of an electron
-    energy inside the channel (no Jacobian needed); the top edge is clipped at the maximum
-    electron energy, where mu = -1.
+    Parameters
+    ----------
+    photon_energy : float
+        Incident photon energy in keV.
+    channel_edges : `numpy.ndarray`
+        Increasing recoil energy edges in keV.
+    elements : `dict` or `None`
+        Relative atom counts by atomic number, or `None` for free electrons.
+
+    Returns
+    -------
+    `numpy.ndarray`
+        Channel fractions normalized over the full physical recoil range.
+
+    Notes
+    -----
+    For recoil energy :math:`T`, use :math:`x = \ln(E/(E-T))` to resolve
+    the narrow forward peak at high energies. With :math:`k = e^{-x}` and
+    :math:`\mu = \cos\theta`, the Jacobian :math:`|d\mu/dx| = 1/(\alpha k)`
+    gives the Klein-Nishina integrand :math:`1 + k^2 - k(1-\mu^2)` up to
+    a constant that cancels in the normalization.
     """
     alpha = photon_energy / _ELECTRON_REST_ENERGY
-    t = np.clip(channel_edges, 0.0, _compton_max_electron_energy(photon_energy))
-    mu_edges = 1.0 - t / (alpha * (photon_energy - t))
-    mu_high, mu_low = mu_edges[:-1], mu_edges[1:]  # mu falls as electron energy rises
-    nodes, weights = np.polynomial.legendre.leggauss(_CHANNEL_NODES)
-    mu = 0.5 * (mu_high - mu_low)[:, None] * nodes + 0.5 * (mu_high + mu_low)[:, None]
-    in_channel = 0.5 * (mu_high - mu_low) * (_klein(photon_energy, mu, elements) @ weights)
+    xmax = np.log1p(2 * alpha)
+    tmax = _compton_max_electron_energy(photon_energy)
+    t = np.clip(channel_edges, 0.0, tmax)
+    edges = np.log1p(t / (photon_energy - t))
+    edges[t == tmax] = xmax
 
-    nodes, weights = np.polynomial.legendre.leggauss(_TOTAL_NODES)
-    total = weights @ _klein(photon_energy, nodes, elements)
-    return in_channel / total
+    # Include the unobserved tails and split at each change of slope in S(q,Z).
+    boundaries = [edges, [0.0, xmax]]
+    if elements is not None:
+        q = np.asarray(_load_scattering_function_table()["q"])
+        knots = np.log1p(2 * alpha * (q * _HC_KEV_ANGSTROM / photon_energy) ** 2)
+        boundaries.append(knots[knots < xmax])
+    grid = np.unique(np.concatenate(boundaries))
+
+    half_width = np.diff(grid) / 2
+    x = grid[:-1, None] + half_width[:, None] * (1 + _QUADRATURE_NODES)
+    k = np.exp(-x)
+    # Keep 1 - mu directly to retain small momentum transfers near the forward direction.
+    one_minus_mu = np.expm1(x) / alpha
+    kernel = 1 + k**2 - k * one_minus_mu * (2 - one_minus_mu)
+    if elements is not None:
+        kernel *= _scattering_factor(photon_energy, one_minus_mu, elements)
+    integrals = half_width * (kernel @ _QUADRATURE_WEIGHTS)
+
+    # Bin by left endpoint. The first and last buckets are outside the output grid.
+    bins = np.searchsorted(edges, grid[:-1], side="right")
+    weights = np.bincount(bins, weights=integrals, minlength=edges.size + 1)
+    return weights[1:-1] / integrals.sum()
 
 
 @u.quantity_input
@@ -238,78 +272,89 @@ def compton_scatter_matrix(
     channel_edges: u.Quantity[u.keV],
     photon_edges: u.Quantity[u.keV],
     compton_probability,
+    *,
     elements=None,
-    exact=True,
+    ssw_compatible=False,
 ):
-    """The single-Compton-scatterer contribution to a detector response
-    matrix: integrates the Klein-Nishina cross-section through the output
-    channel edges for each input photon energy.
+    """Estimate the single-scatter Compton contribution to a detector response.
 
-    With ``exact=True`` each output channel's share is the cross-section integrated over the
-    scattering angle cosine between the channel's two edges (mapped with
-    ``mu = 1 - T / (alpha (E - T))``, the top clipped at the maximum electron energy) with a
-    Gauss-Legendre rule, divided by the integral over -1 <= mu <= 1. The columns of channels
-    covering 0 to the maximum electron energy therefore sum to ``compton_probability`` and the
-    Compton edge is not smeared. ``exact=False`` reproduces ``resp_calc_compton_scatter.pro``,
-    which samples a 100 bin log grid of the density at the channel centres.
+    By default, Gauss-Legendre quadrature integrates in the logarithm of
+    the incident to scattered photon energy ratio. The integration splits at
+    at channel edges and scattering-function knots. Normalisation covers
+    the full recoil range, including losses outside the output grid.
+    With ``ssw_compatible=True``, the legacy calculation interpolates from
+    a 100-bin logarithmic grid to channel centers. Its channle probabilities
+    may sum to more or less than the interaction probability even with full
+    recoil coverage.
 
     Parameters
     ----------
     channel_edges : `astropy.units.Quantity`
         Output (energy-loss) bin edges.
     photon_edges : `astropy.units.Quantity`
-        Input photon energy bin edges.
+        Input photon energy bin edges. The default uses arithmetic bin centers
+        to match the interaction probabilities. With ``ssw_compatible=True``, the
+        Compton continuum uses geometric centers as in SSW.
     compton_probability : `numpy.ndarray`
         Probability of a Compton interaction in the detector, one per input
         photon energy bin.
-    elements : optional
-        As for `_klein`.
-    exact : `bool`, optional
-        Use the exact Klein-Nishina formula and the per-channel angle integral described
-        above. `False` reproduces ``resp_calc_compton_scatter.pro``, with ``klein.pro``'s
-        cross-section and, for photon energies whose maximum electron energy is above the last
-        channel edge, the unclipped maximum electron energy as width of the last output bin,
-        which overcounts there (the column can sum to more than the Compton probability).
-        Default `True`.
+    elements : `dict`, keyword-only, optional
+        Atomic numbers mapped to relative atom counts for the incoherent
+        scattering function. The default uses free-electron scattering.
+    ssw_compatible : `bool`, keyword-only, optional
+        Use the geometric photon bin centers, legacy Klein-Nishina formula
+        and unclipped final channel width of ``resp_calc_compton_scatter.pro``.
+        The default (`False`) uses arithmetic centers, the standard formula
+        and integrates only the part of each channel wihtin the recoil range.
 
     Returns
     -------
     `numpy.ndarray`
         Dimensionless ``(n_output_bins, n_photon_bins)`` matrix of the
         Compton-scatter contribution to the response (a probability).
+
+    Raises
+    ------
+    ValueError
+        If ``elements`` is supplied with ``ssw_compatible=True``.
     """
+    if ssw_compatible and elements is not None:
+        raise ValueError("elements cannot be supplied with ssw_compatible=True")
+
     photon_edges = photon_edges.to_value(u.keV)
     channel_edges = channel_edges.to_value(u.keV)
     photon_bins = edge_products(photon_edges)
-    photon_center = photon_bins.gmean
+    photon_center = photon_bins.gmean if ssw_compatible else photon_bins.mean
 
     channel_bins = edge_products(channel_edges)
-    channel_center = channel_bins.gmean
-    channel_width = channel_bins.width
     channel_edges_1 = channel_bins.edges_1
-    channel_edges_2 = channel_bins.edges_2
 
     n_photon_bins = photon_center.size
-    n_channel_bins = channel_width.size
+    n_channel_bins = channel_bins.width.size
     compton_matrix = np.zeros((n_channel_bins, n_photon_bins))
 
     max_electron_energy = _compton_max_electron_energy(photon_center)
-    limited_max_energy = np.minimum(max_electron_energy, channel_edges_2[1, n_channel_bins - 1])
-    max_channel_index = np.minimum(
-        _value_locate(channel_edges_1, max_electron_energy), n_channel_bins - 1
-    )
     valid_photon_bins = np.flatnonzero(max_electron_energy > channel_edges_1[0])
     if valid_photon_bins.size == 0:
         return compton_matrix
 
-    for i in range(valid_photon_bins[0], n_photon_bins):
-        if exact:
+    if not ssw_compatible:
+        for i in valid_photon_bins:
             compton_matrix[:, i] = (
                 _channel_fractions(photon_center[i], channel_edges_1, elements)
                 * compton_probability[i]
             )
-            continue
+        return compton_matrix
 
+    # Legacy sampling adjusts the center and width of the last populated channel.
+    channel_center = channel_bins.gmean
+    channel_width = channel_bins.width
+    channel_edges_2 = channel_bins.edges_2
+    limited_max_energy = np.minimum(max_electron_energy, channel_edges_2[1, n_channel_bins - 1])
+    max_channel_index = np.minimum(
+        _value_locate(channel_edges_1, max_electron_energy), n_channel_bins - 1
+    )
+    for i in range(valid_photon_bins[0], n_photon_bins):
         channel_center_i = channel_center.copy()
         channel_width_i = channel_width.copy()
         if max_channel_index[i] >= 0:

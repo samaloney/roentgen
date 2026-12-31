@@ -46,21 +46,12 @@ class Material(object):
         in :download:`compounds_mixtures.csv <../../roentgen/data/compounds_mixtures.csv>` for compounds.
         If many materials are present, calculates the weighted density.
     database : `str`, optional
-        The cross-section data source to use: ``"nist"`` (default),
-        ``"mcmaster"``, ``"xcom"``, ``"xraylib"`` or ``"xraydb"``. Despite the name, ``"nist"`` isn't
-        "the" NIST source -- ``"xcom"`` is *also* NIST data, just from a
-        different NIST publication (see
-        `~roentgen.absorption.cross_section_database` for the distinction).
-        All but ``"nist"`` additionally provide the
-        photoelectric/Compton/Rayleigh split (see
-        `photoelectric_mass_attenuation_coefficient`,
-        `compton_mass_attenuation_coefficient`) but only for materials made
-        up of individual elements (not named compounds). ``"mcmaster"`` is
-        the McMaster et al. 1969/1970 data (valid 1-1000 keV, matches SSW's
-        ``resp_calc.pro``); ``"xcom"`` is current NIST XCOM data (valid
-        1 keV-1e8 keV, one more element covered) -- see
-        `roentgen.absorption.mcmaster`/`roentgen.absorption.xcom`. ``"xraylib"`` and
-        ``"xraydb"`` use the optional packages of those names.
+        Cross-section source for this material. The default ``"nist"``
+        provides total attenuation for elements and named compounds.
+        For individual elements and mixtures specified by relative mass,
+        ``"mcmaster"``, ``"xcom"``, ``"xraylib"`` and ``"xraydb"``
+        also provide component coefficients. See :doc:`/guide/databases`
+        for installation, energy ranges and fluorescence data.
 
     .. warning::
         Elements beyond z = 92 are not supported by this class.
@@ -176,10 +167,8 @@ class Material(object):
     def photoelectric_mass_attenuation_coefficient(self, energy):
         """The photoelectric-only mass attenuation coefficient.
 
-        Only available for materials made up of individual elements, and
-        only for databases which provide component cross-sections
-        (``database="mcmaster"``, valid 1-1000 keV, or ``database="xcom"``,
-        valid 1 keV-1e8 keV).
+        Available for elements and mixtures with ``"mcmaster"``, ``"xcom"``,
+        ``"xraylib"`` or ``"xraydb"``. See :doc:`/guide/databases` for energy ranges.
 
         Parameters
         ----------
@@ -204,10 +193,8 @@ class Material(object):
     def compton_mass_attenuation_coefficient(self, energy):
         """The incoherent (Compton) scattering-only mass attenuation coefficient.
 
-        Only available for materials made up of individual elements, and
-        only for databases which provide component cross-sections
-        (``database="mcmaster"``, valid 1-1000 keV, or ``database="xcom"``,
-        valid 1 keV-1e8 keV).
+        Available for elements and mixtures with ``"mcmaster"``, ``"xcom"``,
+        ``"xraylib"`` or ``"xraydb"``. See :doc:`/guide/databases` for energy ranges.
 
         Parameters
         ----------
@@ -459,6 +446,7 @@ class Response(object):
         fwhm=None,
         theta: Quantity[u.deg] = 0 * u.deg,
         area: Quantity[u.cm**2] = 1 * u.cm**2,
+        *,
         scattering_function: bool = False,
         ssw_compatible: bool = False,
     ):
@@ -470,15 +458,19 @@ class Response(object):
         K-shell fluorescence escape peaks, and (if ``fwhm`` is given)
         Gaussian resolution broadening.
 
-        ``self.detector`` must be a `Material` built with
-        ``database="mcmaster"`` or ``database="xcom"`` (a single element, or
-        a dict of elements) -- the photoelectric/Compton split this needs
-        isn't available from the default NIST-backed data. ``"mcmaster"``
-        matches ``resp_calc.pro`` exactly (valid 1-1000 keV); ``"xcom"`` uses
-        current NIST data over a wider range (1 keV-1e8 keV). Fluorescence
-        escape uses the constants from ``resp_calc.pro`` for Ge, Si, NaI, CsI, CdTe and SXS
-        (`roentgen.response.fluorescence.SUPPORTED_DETECTORS`) with ``database="mcmaster"``, and
-        otherwise a generic model using the database's own K-shell data.
+        The detector needs separate photoelectric and Compton coefficients.
+        Use ``"mcmaster"``, ``"xcom"``, ``"xraylib"`` or ``"xraydb"``.
+        McMaster detectors made of Ge, Si, NaI, CsI, CdTe or SXS use the
+        SSW fluorescence constants. Other detectors use the generic model
+        described in `roentgen.response.fluorescence`.
+
+        .. warning::
+            With ``ssw_compatible=True``, sampling the Compton continuum at
+            channel centers can give an incorrect total probability even
+            with full recoil coverage. In both modes, the XCOM response
+            omits Rayleigh losses and
+            pair production even where the tables cover these processes.
+            See :ref:`response-model-limits`.
 
         Parameters
         ----------
@@ -492,29 +484,27 @@ class Response(object):
         fwhm : callable, optional
             ``fwhm(energy) -> fwhm``, the detector's energy resolution as a
             function of energy, taking and returning `astropy.units.Quantity`.
+            A scalar return value applies the same FWHM to every channel.
+            By default, photopeaks and escape peaks use the FWHM at their
+            deposited energies, even outside the requested output range.
+            The unbroadened matrix bins each peak into its containing channel.
+            The broadened matrix integrates each Gaussian over the channel edges.
             If not given, no resolution broadening is applied
             (``pulse_height_matrix`` and ``smatrix`` will be `None`).
         theta : `astropy.units.Quantity`, optional
-            Angle of incidence from the detector normal. Default 0 deg.
+            Angle of incidence from the detector normal, a scalar from -90 to 90 deg.
+            Default 0 deg.
         area : `astropy.units.Quantity`, optional
             Detector geometric area. Default 1 cm2.
-        scattering_function : `bool`, optional
-            If `True`, include the incoherent scattering function S(q,Z) in the
-            shape of the Compton continuum (see `roentgen.response.compton`),
-            otherwise plain Klein-Nishina as in ``resp_calc.pro``. Default `False`.
-        ssw_compatible : `bool`, optional
-            If `True`, reproduce ``resp_calc.pro`` exactly, including five known defects:
-            the Compton continuum uses ``klein.pro``'s cross-section, which has an extra factor
-            of E'/E (see `roentgen.response.compton`); the last Compton output bin is
-            oversized when the maximum electron energy is above the last channel edge; the
-            window/filter transmission is not applied to the Compton continuum; and peaks of
-            photons outside the output range spill into the neighbouring column or the first
-            output bin rather than being dropped; and K fluorescence escape leaves out the
-            K-shell fraction 1 - 1/J of photoabsorption (see `roentgen.response.fluorescence`),
-            overestimating escape. Otherwise, the continuum is integrated over
-            scattering angle across each output channel (Gauss-Legendre, so each column sums to
-            the Compton probability) instead of sampled from a coarse log grid; that grid is also
-            reproduced. Default `False` corrects all five and integrates.
+        scattering_function : `bool`, keyword-only, optional
+            Use the bundled incoherent scattering function to account for
+            bound electrons in the Compton continuum. The default (`False`)
+            assumes free electrons. See :doc:`/examples/tutorial_14`.
+        ssw_compatible : `bool`, keyword-only, optional
+            Use the legacy Compton, fluorescence and peak redistribution
+            calculations from ``resp_calc.pro``. The default (`False`) uses
+            the corrected calculations. See :ref:`response-ssw-compatibility`
+            for differences and the limits of IDL agreement.
 
         Returns
         -------
@@ -523,13 +513,18 @@ class Response(object):
             ``smatrix`` in ct cm2 / (ph keV), so
             ``pulse_height_matrix @ (flux * np.diff(ein) * exposure)`` is counts
             per output bin for a flux density in ph / (keV s cm2).
-            ``efficiency`` and ``pulse_shape`` are dimensionless.
+            ``efficiency`` and ``pulse_shape`` are dimensionless. By default,
+            ``pulse_shape`` broadens only the binned Compton continuum.
+            Use ``pulse_height_matrix`` for the full broadened response.
 
         Raises
         ------
         ValueError
             If the energy edges are invalid or ``edges_out`` is not a subset of
             ``edges_in``. The subset requirement also applies with ``ssw_compatible=True``.
+            Also raised if both ``scattering_function`` and ``ssw_compatible`` are enabled.
+            Also raised if ``theta`` is out of range, or if ``fwhm`` is not finite and
+            positive at every deposited energy where it is evaluated.
         """
         for name, edges in (("edges_in", edges_in), ("edges_out", edges_out)):
             # The default output grid is the already validated input grid.
@@ -561,6 +556,10 @@ class Response(object):
                     "edges_out must be a subset of edges_in: every output bin edge "
                     "must coincide with an input bin edge"
                 )
+
+        # Negated so that NaN is rejected too.
+        if not theta.isscalar or not abs(theta.to_value(u.deg)) <= 90:
+            raise ValueError("theta must be a scalar angle between -90 and 90 deg")
 
         from roentgen.response.response_matrix import _compute_response_matrix
 
