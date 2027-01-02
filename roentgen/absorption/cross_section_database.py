@@ -102,6 +102,38 @@ class CrossSectionDatabase:
         one source."""
         return lines.k_shell(_atomic_number(element))
 
+    def _k_edge_kev(self, element, line_edge_kev):
+        """Use the line-data threshold unless attenuation has a separate K edge."""
+        return line_edge_kev
+
+    def k_jump_ratio(self, element):
+        """Return the photoelectric K-edge jump ratio.
+
+        Parameters
+        ----------
+        element : str or int
+            Element symbol or atomic number.
+
+        Returns
+        -------
+        float
+            Ratio of the photoelectric coefficients immediately above and
+            below the K edge. The fluorescence model approximates the K-shell
+            fraction above the edge by ``1 - 1 / J``.
+
+        Raises
+        ------
+        ValueError
+            If the ratio is unavailable, non-finite or at most one.
+        """
+        ratio = self._k_jump_ratio(element)
+        if ratio is None or not np.isfinite(ratio) or ratio <= 1:
+            raise ValueError(f"Invalid K jump ratio for {element} in {self.name}: {ratio}.")
+        return float(ratio)
+
+    def _k_jump_ratio(self, element):
+        raise NotImplementedError(f"No K jump ratios for {self.name}.")
+
 
 class NISTDatabase(CrossSectionDatabase):
     """roentgen's default per-element/compound total mass attenuation data,
@@ -128,6 +160,12 @@ class McMasterDatabase(CrossSectionDatabase):
 
     name = "mcmaster"
 
+    def _k_edge_kev(self, element, line_edge_kev):
+        return mcmaster._k_edge_kev(element)
+
+    def _k_jump_ratio(self, element):
+        return mcmaster._k_jump_ratio(element)
+
     def total(self, element, energy):
         return mcmaster.total_mass_attenuation(element, energy)
 
@@ -146,6 +184,15 @@ class XCOMDatabase(CrossSectionDatabase):
     ``use_xcom`` path)."""
 
     name = "xcom"
+
+    def _k_edge_kev(self, element, line_edge_kev):
+        edge = xcom._get_table(_atomic_number(element)).k_edge_kev
+        if edge is None:
+            raise ValueError(f"No XCOM K edge for {element}.")
+        return edge
+
+    def _k_jump_ratio(self, element):
+        return xcom._get_table(_atomic_number(element)).k_jump_ratio
 
     def total(self, element, energy):
         return xcom.total_mass_attenuation(element, energy)
@@ -223,6 +270,11 @@ class XrayLibDatabase(CrossSectionDatabase):
             np.array(rates),
         )
 
+    def _k_jump_ratio(self, element):
+        import xraylib  # k_shell, called first by fluorescence, gives the install hint
+
+        return xraylib.JumpFactor(_atomic_number(element), xraylib.K_SHELL)
+
 
 class XrayDBDatabase(CrossSectionDatabase):
     """Elam-table cross-sections from the optional ``xraydb`` package."""
@@ -276,6 +328,11 @@ class XrayDBDatabase(CrossSectionDatabase):
             u.Quantity([line.energy for line in k_lines], u.eV).to(u.keV),
             np.array([line.intensity for line in k_lines]),
         )
+
+    def _k_jump_ratio(self, element):
+        import xraydb  # k_shell, called first by fluorescence, gives the install hint
+
+        return xraydb.xray_edge(_atomic_number(element), "K").jump_ratio
 
 
 _DATABASES = {

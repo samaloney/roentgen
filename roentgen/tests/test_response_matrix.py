@@ -437,7 +437,8 @@ def test_ge_escape_at_small_attenuation_ratio(monkeypatch):
     legacy, _ = fluorescence_escape(energy, detector, ssw_compatible=True)
 
     # At this energy the leading term is accurate to better than one part per billion.
-    np.testing.assert_allclose(default[0, 0], 0.471 * ratio / 4, rtol=1e-9, atol=0)
+    fraction = 1 - 1 / detector._database.k_jump_ratio("Ge")
+    np.testing.assert_allclose(default[0, 0], fraction * 0.471 * ratio / 4, rtol=1e-9, atol=0)
     expected_ssw = 0.471 / 2 * (1 - (1 / ratio) * np.log(1 + ratio))
     assert legacy[0, 0] == expected_ssw
 
@@ -530,6 +531,7 @@ def test_fluorescence_mixture_weights(mixture, emitter, line, line_yield, legacy
         / incident
     )
     ratio = (incident / pe(lines[line])).value
+    line_yield *= 1 - 1 / detector._database.k_jump_ratio(emitter)
     expected = line_yield * share.value / 2 * (1 - np.log1p(ratio) / ratio)
     np.testing.assert_allclose(default[0, line], expected, rtol=1e-12)
     # Reference probabilities from the original fixed-weight implementation at 60 keV.

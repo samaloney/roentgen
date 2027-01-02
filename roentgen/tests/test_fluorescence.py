@@ -4,6 +4,7 @@ from numpy.testing import assert_allclose
 
 import astropy.units as u
 
+from roentgen.absorption import mcmaster, xcom
 from roentgen.absorption.cross_section_database import get_database
 from roentgen.absorption.material import Material, Response, Stack
 from roentgen.response import fluorescence
@@ -44,8 +45,55 @@ def test_generic_matches_ported_constants(material, density, database):
         with pytest.raises(ValueError, match="No McMaster photoelectric fit for z=53"):
             fluorescence._generic(_ENERGY, detector, 0.0, ssw_compatible=False)
         return
-    generic, _ = fluorescence._generic(_ENERGY, detector, 0.0, ssw_compatible=False)
+    generic, _ = fluorescence._generic(_ENERGY, detector, 0.0, ssw_compatible=True)
     assert_allclose(generic.sum(axis=1), ported.sum(axis=1), rtol=0.1, atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "database, element, edge, legacy_edge",
+    [
+        # The include atteunation tables store single-precision edge energes.
+        ("xcom", "Mg", np.float32(1.3050000667572021), 1.303),
+        ("mcmaster", "Mg", np.float32(1.305), 1.303),
+        ("xcom", "Ar", np.float32(3.2029), 3.2059),
+        ("mcmaster", "Ar", np.float32(3.202), 3.2059),
+        # Ge uses the detector-specific McMaster model.
+        ("mcmaster", "Ge", np.float32(11.104), 11.1),
+    ],
+)
+def test_fluorescence_uses_attenuation_threshold(database, element, edge, legacy_edge):
+    detector = Material(element, 1 * u.mm, density=1 * u.g / u.cm**3, database=database)
+    edge = float(edge)
+    energies = np.array([edge - 1e-6, edge, edge + 1e-6, (edge + legacy_edge) / 2]) * u.keV
+    pe = detector.photoelectric_mass_attenuation_coefficient(energies)
+    assert pe[1] > 2 * pe[0]
+    for legacy, threshold in [(False, edge), (True, legacy_edge)]:
+        probability, _ = fluorescence_escape(energies, detector, ssw_compatible=legacy)
+        np.testing.assert_array_equal(probability.sum(axis=1) > 0, energies.value >= threshold)
+
+
+@pytest.mark.parametrize("database", ["mcmaster", "xcom", "xraylib", "xraydb"])
+def test_generic_mixture_k_shell_fractions(database):
+    if database in ("xraylib", "xraydb"):
+        pytest.importorskip(database)
+    detector = Material({"Fe": 2, "Cu": 3}, 1 * u.mm, density=8 * u.g / u.cm**3, database=database)
+    db = detector._database
+    energy = 30 * u.keV
+    probability, lines = fluorescence_escape(energy, detector)
+    pe = detector.photoelectric_mass_attenuation_coefficient
+    total = pe(energy)
+    # Summing the retained branches removes the dependence on line ordering.
+    expected = 0.0
+    for symbol, weight in [("Fe", 0.4), ("Cu", 0.6)]:
+        _, yield_k, energies, rates = db.k_shell(symbol)
+        share = weight * (db.photoelectric(symbol, energy) / total).value
+        fraction = 1 - 1 / db.k_jump_ratio(symbol)
+        ratio = (total / pe(energies)).value
+        expected += (
+            share * fraction * yield_k / 2 * np.average(1 - np.log1p(ratio) / ratio, weights=rates)
+        )
+    assert lines.size > 0
+    assert_allclose(probability.sum(), expected, rtol=1e-11)
 
 
 def test_generic_zero_below_k_edge():
@@ -56,9 +104,10 @@ def test_generic_zero_below_k_edge():
     assert np.all(line_energy < 80.7 * u.keV)
 
 
-def test_generic_other_database():
-    pytest.importorskip("xraylib")
-    detector = Material("Au", 1 * u.mm, database="xraylib")
+@pytest.mark.parametrize("database", ["xraylib", "xraydb"])
+def test_generic_other_database(database):
+    pytest.importorskip(database)
+    detector = Material("Au", 1 * u.mm, database=database)
     probability, _ = fluorescence_escape(np.array([100.0]) * u.keV, detector)
     assert 0 < probability.sum() < 1
 
@@ -213,3 +262,96 @@ def test_hydrogen_in_mixture_contributes_attenuation_without_escape_lines():
     _, _, si_lines, _ = detector._database.k_shell("Si")
     assert_allclose(lines, si_lines)
     assert 0 < probability.sum() < 1
+
+
+@pytest.mark.parametrize("database", ["xcom", "xraylib", "xraydb"])
+@pytest.mark.parametrize(
+    "element, expected", [("Ge", 7.392), ("Cd", 6.275), ("Te", 6.085), ("I", 6.039), ("Cs", 5.949)]
+)
+def test_k_jump_ratio_matches_tabulated(database, element, expected):
+    # Reference K-shell jump factors from xraylib.
+    if database != "xcom":
+        pytest.importorskip(database)
+    assert_allclose(get_database(database).k_jump_ratio(element), expected, rtol=1e-3)
+
+
+# Regression values from the the bundled data, not an indepnedent comparison.
+# Divide the photoelectric coefficients above and below the K edge using
+# XCOM's paired rows or the adjacent McMaster fits at edge3.
+@pytest.mark.parametrize(
+    "database, element, expected",
+    [
+        ("xcom", "Na", 11.88770),
+        ("xcom", "Mg", 12.06594),
+        ("mcmaster", "Na", 11.74323),
+        ("mcmaster", "Mg", 11.59179),
+        ("mcmaster", "P", 9.95422),
+        ("mcmaster", "Ar", 9.90906),
+        ("mcmaster", "Y", 6.85497),
+    ],
+)
+def test_jump_uses_attenuation_edge(database, element, expected):
+    # The fluorescence line list places these edges away from the actual jump.
+    detector = Material(element, 1 * u.cm, density=1 * u.g / u.cm**3, database=database)
+    assert_allclose(detector._database.k_jump_ratio(element), expected, rtol=1e-6)
+    probability, _ = fluorescence_escape(30 * u.keV, detector)
+    assert np.all(probability >= 0)
+    assert 0 < probability.sum() < 1
+
+
+@pytest.mark.parametrize("database, data", [("xcom", xcom), ("mcmaster", mcmaster)])
+def test_bundled_k_jump_ratios(database, data):
+    # Sodium is the first element with a K edge above the 1 keV table minimum.
+    db = get_database(database)
+    for z in range(11, 95):
+        if z not in data.MISSING_ELEMENTS:
+            ratio = db.k_jump_ratio(z)
+            assert np.isfinite(ratio) and ratio > 1, (database, z, ratio)
+
+
+def test_magnesium_response_probabilities():
+    detector = Material("Mg", 1 * u.cm, density=1 * u.g / u.cm**3, database="xcom")
+    response = Response(Stack([]), detector).response_matrix(np.linspace(1, 3, 101) * u.keV)
+    assert np.all(response.eloss_matrix.value >= 0)
+    assert np.all((response.efficiency >= 0) & (response.efficiency <= 1))
+
+
+@pytest.mark.parametrize("database", ["mcmaster", "xcom"])
+@pytest.mark.parametrize("ratio", [None, np.nan, np.inf, -1.0, 0.0, 0.9, 1.0])
+def test_invalid_jump_ratio_bypassed_only_in_ssw_mode(monkeypatch, database, ratio):
+    detector = Material("Ge", 1 * u.mm, database=database)
+    monkeypatch.setattr(detector._database, "_k_jump_ratio", lambda element: ratio)
+    with pytest.raises(ValueError, match="Invalid K jump ratio for Ge"):
+        fluorescence_escape(30 * u.keV, detector)
+    probability, _ = fluorescence_escape(30 * u.keV, detector, ssw_compatible=True)
+    assert probability.sum() > 0
+
+
+def test_k_shell_fraction_applied_unless_ssw_compatible():
+    detector = Material(
+        {"Cd": 112.4, "Te": 127.6}, 1 * u.mm, density=5.85 * u.g / u.cm**3, database="mcmaster"
+    )
+    energy = np.array([40.0, 100.0]) * u.keV
+    corrected, _ = fluorescence_escape(energy, detector)
+    ssw, _ = fluorescence_escape(energy, detector, ssw_compatible=True)
+    ratio = corrected / ssw
+    # McMaster's Cd and Te K jump ratios are about 6.5 and 6.2
+    assert_allclose(ratio[:, :4], 1 - 1 / 6.505, rtol=2e-3)
+    assert_allclose(ratio[:, 4:], 1 - 1 / 6.207, rtol=2e-3)
+
+
+def test_cdte_jump_ratio_once_per_emitter(monkeypatch):
+    detector = Material({"Cd": 112.4, "Te": 127.6}, 1 * u.mm, database="mcmaster")
+    database = detector._database
+    original = database.k_jump_ratio
+    calls = []
+
+    def record(element):
+        calls.append(element)
+        return original(element)
+
+    monkeypatch.setattr(database, "k_jump_ratio", record)
+    fluorescence_escape(_ENERGY * u.keV, detector, ssw_compatible=True)
+    assert not calls
+    fluorescence_escape(_ENERGY * u.keV, detector)
+    assert sorted(calls) == ["Cd", "Te"]
