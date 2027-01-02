@@ -6,9 +6,12 @@ resolution also spreads the measured energies around each deposited energy.
 ``Response.response_matrix()`` models these effects. Each column represents
 one incident photon energy bin and each row represents one measured channel.
 
-Use ``database="mcmaster"`` or ``database="xcom"`` for the detector.
-The default ``"nist"`` tables provide only total attenuation. Fluorescence
-data are available for Ge, Si, NaI, CsI, CdTe and SXS (Xe, C and O).
+See :doc:`/guide/databases` for installation and energy ranges.
+Use ``database="mcmaster"``, ``"xcom"`` or the optional ``"xraylib"`` or
+``"xraydb"`` backends. The default ``"nist"`` tables provide only total
+attenuation. McMaster uses SSW fluorescence constants for Ge, Si, NaI,
+CsI, CdTe and SXS (Xe, C and O). Other detectors use the generic K-shell
+model described in `roentgen.response.fluorescence`.
 For mixtures, the values in the material dictionary are relative masses.
 
 Pass bin **edges** to ``response_matrix``. A grid of 513 edges gives 512
@@ -186,7 +189,7 @@ changing the detector or window databases. For the closest comparison, use
      - Omitted from the Compton continuum
    * - Fluorescence weighting
      - Detector mass fractions at incident and escape energies
-     - Fixed proportions, including the original CdTe and CsI inconsistencies
+     - Fixed proportions for the six SSW detector types with McMaster only
    * - Fluorescence escape probability
      - Stable logarithm and series expansion near zero
      - Original logarithm, which can lose precision at small attenuation ratios

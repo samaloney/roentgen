@@ -1,6 +1,6 @@
 """
 Compton scattering physics: the Klein-Nishina differential cross-section and
-the single-Compton-scatter contribuion to a detector response matrix.
+the single-Compton-scatter contribution to a detector response matrix.
 
 Port of SSW's ``klein.pro``, ``klein_elctrn.pro``,
 ``compton_max_electron_energy.pro``, and ``resp_calc_compton_scatter.pro``.
@@ -13,36 +13,93 @@ validation, and are internal.
 ported: ``resp_calc_compton_scatter.pro`` never uses them, so only
 the differential cross-section itself is needed here.
 
-.. todo::
-    `_klein` uses the plain free-electron Klein-Nishina cross-section, same
-    as ``klein.pro``. The physically more accurate version multiplies this
-    by the incoherent scattering function S(q,Z), which accounts for
-    bound-electron effects (suppresses low-momentum-transfer scattering,
-    more significant at low energy / high Z). Source:
-    J.H. Hubbell, Wm.J. Veigele, E.A. Briggs, R.T. Brown, D.T. Cromer, and
-    R.J. Howerton, "Atomic Form Factors, Incoherent Scattering Functions,
-    and Photon Scattering Cross Sections", J. Phys. Chem. Ref. Data 4, 471
-    (1975); erratum 6, 615 (1977). Tabulated S(q,Z) data (digitised from
-    that paper) is available via the ``xraylib`` package's
-    ``SF.dat``.
-
-``klein.pro`` raises the ``1 / (1 + alpha (1 - mu))`` term to the third power where the
-standard Klein-Nishina number cross-section uses the second, which under-weights large-angle
-scatters and so the region near the Compton edge. `_klein` uses the second power
-(matching ``xraylib.DCS_KN``, integrating to ``xraylib.CS_KN``) unless ``exact=False``.
+`_klein` is the plain free-electron Klein-Nishina cross-section (``klein.pro``
+has a transcription error, which ``exact=False`` reproduces). Passing ``elements``
+multiplies it by the incoherent scattering function S(q,Z) of J.H. Hubbell, Wm.J. Veigele, E.A. Briggs, R.T. Brown,
+D.T. Cromer and R.J. Howerton, J. Phys. Chem. Ref. Data 4, 471 (1975);
+erratum 6, 615 (1977), which accounts for bound-electron effects (suppresses
+low-momentum-transfer scattering, more significant at low energy / high Z).
+The tabulated data (z=1-98, see :download:`scripts/extract_scattering_function.py
+<../../scripts/extract_scattering_function.py>`) is independent of the
+cross-section database used for the interaction probabilities.
+See :doc:`/examples/tutorial_14` for a comparison of the two continua.
 """
+
+from functools import cache
 
 import numpy as np
 
 import astropy.constants as const
 import astropy.units as u
+from astropy.io import ascii
 
+import roentgen
 from roentgen.util.edges import edge_products, interp_linear_extrap
 
-__all__ = ["compton_scatter_matrix"]
+__all__ = ["incoherent_scattering_function", "compton_scatter_matrix"]
 
 _ELECTRON_REST_ENERGY = (const.m_e * const.c**2).to_value(u.keV)  # ~511 keV
 _CLASSICAL_ELECTRON_RADIUS = (const.alpha**2 * const.a0).to_value(u.cm)  # ~2.818e-13 cm
+_HC_KEV_ANGSTROM = (const.h * const.c).to_value(u.keV * u.angstrom)  # ~12.398
+
+# Fine electron-energy grid the continuum shape is evaluated and normalised on, from
+# resp_calc_compton_scatter.pro: log spaced from 0.1 keV to 2% above the maximum electron energy
+_FINE_GRID_MIN_ENERGY = 0.1  # keV
+_FINE_GRID_MAX_MARGIN = 1.02
+_FINE_GRID_EDGES = 101
+
+_SCATTERING_FUNCTION_FILE = roentgen._data_directory / "incoherent_scattering_function.csv"
+
+
+@cache
+def _load_scattering_function_table():
+    return ascii.read(_SCATTERING_FUNCTION_FILE, format="csv", comment="#")
+
+
+@u.quantity_input(q=1 / u.angstrom)
+def incoherent_scattering_function(z, q):
+    """
+    The incoherent scattering function S(q,Z) of an atom.
+
+    Log-log interpolated from Hubbell et al. (1975), tends to ``z`` at large
+    ``q`` and goes as ``q**2`` below the tabulated range.
+
+    Parameters
+    ----------
+    z : `int`
+        Atomic number, 1-98.
+    q : `astropy.units.Quantity`
+        Momentum transfer variable sin(theta/2)/wavelength, in units of inverse length.
+
+    Returns
+    -------
+    `numpy.ndarray`
+        S(q,Z), dimensionless.
+    """
+    table = _load_scattering_function_table()
+    column = f"z{int(z):02d}"
+    if column not in table.colnames:
+        raise ValueError(f"No incoherent scattering function data for z={z} (supported: 1-98).")
+    table_q = np.asarray(table["q"], dtype=float)
+    table_s = np.asarray(table[column], dtype=float)
+
+    q = np.asarray(q.to_value(1 / u.angstrom), dtype=float)
+    # interpolate in log-log, the clipped q below table_q[0] is then scaled back with S ~ q**2
+    clipped = np.clip(q, table_q[0], table_q[-1])
+    s = np.exp(np.interp(np.log(clipped), np.log(table_q), np.log(table_s)))
+    return np.where(q < table_q[0], table_s[0] * (q / table_q[0]) ** 2, s)
+
+
+def _scattering_factor(photon_energy, mu, elements):
+    """S(q,Z) averaged over ``elements`` per electron, so it multiplies a per-electron
+    Klein-Nishina cross-section."""
+    q = photon_energy / _HC_KEV_ANGSTROM * np.sqrt((1.0 - mu) / 2.0)
+    atoms = sum(
+        weight * incoherent_scattering_function(z, q << (1 / u.angstrom))
+        for z, weight in elements.items()
+    )
+    electrons = sum(weight * z for z, weight in elements.items())
+    return atoms / electrons
 
 
 def _compton_max_electron_energy(photon_energy):
@@ -64,16 +121,16 @@ def _compton_max_electron_energy(photon_energy):
     return photon_energy / (0.5 / alpha + 1.0)
 
 
-def _klein(photon_energy, mu, exact=True):
+def _klein(photon_energy, mu, elements=None, exact=True):
     """
     Klein-Nishina differential Compton scattering cross-section, in
     cm2 electron-1 sr-1.
 
-    Free-electron formula only it does not include the incoherent
-    scattering function S(q,Z) bound-electron correction. See the module
-    docstring note for the reference and a practical data source.
+    Free-electron formula, unless ``elements`` is given in which case it is
+    multiplied by the incoherent scattering function S(q,Z) (see the module
+    docstring).
 
-    ``klein.pro`` has ``(1/(1+alpha(1-mu)))**3`` where the Klein-Nihsina formula has a
+    ``klein.pro`` has ``(1/(1+alpha(1-mu)))**3`` where the Klein-Nishina formula has a
     power of 2, i.e. an extra factor of E'/E that makes it integrate to less than the true
     total cross-section (by 5% at 30 keV, 34% at 500 keV). The default ``exact=True`` uses the
     correct power, ``exact=False`` reproduces ``klein.pro``.
@@ -84,6 +141,9 @@ def _klein(photon_energy, mu, exact=True):
         Incident photon energy in keV (scalar).
     mu : `numpy.ndarray`
         Cosine of the angle between the incident and scattered photons.
+    elements : `dict`, optional
+        ``{atomic number: relative number of atoms}`` of the scatterer
+        (e.g. mass fraction / atomic mass), enables the S(q,Z) correction.
     exact : `bool`, optional
         Use the exact Klein-Nishina formula instead of the ``klein.pro`` one. Default `True`.
     """
@@ -92,15 +152,18 @@ def _klein(photon_energy, mu, exact=True):
     alpha_one_minus_mu = alpha * one_minus_mu
     one_plus_alpha_term = 1.0 + alpha_one_minus_mu
     one_plus_mu2 = 1.0 + mu**2
-    return (
+    result = (
         _CLASSICAL_ELECTRON_RADIUS**2
         * (1.0 / one_plus_alpha_term) ** (2 if exact else 3)
         * (one_plus_mu2 / 2.0)
         * (1.0 + alpha_one_minus_mu**2 / one_plus_mu2 / one_plus_alpha_term)
     )
+    if elements is not None:
+        result = result * _scattering_factor(photon_energy, mu, elements)
+    return result
 
 
-def _klein_electron(photon_energy, electron_energy, exact=True):
+def _klein_electron(photon_energy, electron_energy, elements=None, exact=True):
     """
     Klein-Nishina differential Compton cross-section as a function of a the kinetic energy of the scattered electron.
 
@@ -110,7 +173,7 @@ def _klein_electron(photon_energy, electron_energy, exact=True):
         Incident photon energy in keV (scalar).
     electron_energy : `numpy.ndarray`
         Kinetic energy of the scattered electron, in keV.
-    exact : `bool`, optional
+    elements, exact : optional
         As for `_klein`.
 
     Returns
@@ -133,7 +196,7 @@ def _klein_electron(photon_energy, electron_energy, exact=True):
 
     valid = np.abs(mu) <= 1.0
     if np.any(valid):
-        dsigma_dmu = 2.0 * np.pi * _klein(photon_energy, mu[valid], exact)
+        dsigma_dmu = 2.0 * np.pi * _klein(photon_energy, mu[valid], elements, exact)
         differential_cross_section[valid] = (
             dsigma_dmu * (1.0 + alpha * (1.0 - mu[valid])) ** 2 / alpha / photon_energy
         )
@@ -150,7 +213,9 @@ def compton_scatter_matrix(
     channel_edges: u.Quantity[u.keV],
     photon_edges: u.Quantity[u.keV],
     compton_probability,
-    exact=True,
+    *,
+    elements=None,
+    ssw_compatible=False,
 ):
     """Estimate the single-scatter Compton contribution to a detector response.
 
@@ -160,28 +225,38 @@ def compton_scatter_matrix(
         Output (energy-loss) bin edges.
     photon_edges : `astropy.units.Quantity`
         Input photon energy bin edges. The default uses arithmetic bin centers
-        to match the interaction probabilities. With ``exact=False``, the
+        to match the interaction probabilities. With ``ssw_compatible=True``, the
         Compton continuum uses geometric centers as in SSW.
     compton_probability : `numpy.ndarray`
         Probability of a Compton interaction in the detector, one per input
         photon energy bin.
-    exact : `bool`, optional
-        Use the exact Klein-Nishina formula and, for photon energies whose maximum electron
-        energy is above the last channel edge, the true width of the last output bin. `False`
-        reproduces ``resp_calc_compton_scatter.pro``, which uses the unclipped maximum
-        electron energy for that width and so overcounts there (the column can sum to more
-        than the Compton probability). Default `True`.
+    elements : `dict`, keyword-only, optional
+        Atomic numbers mapped to relative atom counts for the incoherent
+        scattering function. The default uses free-electron scattering.
+    ssw_compatible : `bool`, keyword-only, optional
+        Use the geometric photon bin centers, legacy Klein-Nishina formula
+        and unclipped final channel width of ``resp_calc_compton_scatter.pro``.
+        The default (`False`) uses arithmetic centers, the standard formula
+        and a width limited by the upper output edge.
 
     Returns
     -------
     `numpy.ndarray`
         Dimensionless ``(n_output_bins, n_photon_bins)`` matrix of the
         Compton-scatter contribution to the response (a probability).
+
+    Raises
+    ------
+    ValueError
+        If ``elements`` is supplied with ``ssw_compatible=True``.
     """
+    if ssw_compatible and elements is not None:
+        raise ValueError("elements cannot be supplied with ssw_compatible=True")
+
     photon_edges = photon_edges.to_value(u.keV)
     channel_edges = channel_edges.to_value(u.keV)
     photon_bins = edge_products(photon_edges)
-    photon_center = photon_bins.mean if exact else photon_bins.gmean
+    photon_center = photon_bins.gmean if ssw_compatible else photon_bins.mean
 
     channel_bins = edge_products(channel_edges)
     channel_center = channel_bins.gmean
@@ -210,14 +285,18 @@ def compton_scatter_matrix(
                 channel_edges_2[0, max_channel_index[i]] * limited_max_energy[i]
             )
             channel_width_i[max_channel_index[i]] = (
-                limited_max_energy[i] if exact else max_electron_energy[i]
+                max_electron_energy[i] if ssw_compatible else limited_max_energy[i]
             ) - channel_edges_2[0, max_channel_index[i]]
 
-        fine_grid_edges = np.geomspace(0.1, max_electron_energy[i] * 1.02, 101)
+        fine_grid_edges = np.geomspace(
+            _FINE_GRID_MIN_ENERGY, max_electron_energy[i] * _FINE_GRID_MAX_MARGIN, _FINE_GRID_EDGES
+        )
         fine_bins = edge_products(fine_grid_edges)
         fine_width, fine_center = fine_bins.width, fine_bins.gmean
 
-        differential_cross_section = _klein_electron(photon_center[i], fine_center, exact)
+        differential_cross_section = _klein_electron(
+            photon_center[i], fine_center, elements, exact=not ssw_compatible
+        )
         total_cross_section = np.sum(fine_width * differential_cross_section)
 
         n_valid_channels = max_channel_index[i] + 1

@@ -23,9 +23,11 @@ import numpy as np
 import astropy.units as u
 from astropy.units import Quantity
 
+import roentgen
 from roentgen.response.compton import compton_scatter_matrix
 from roentgen.response.fluorescence import fluorescence_escape
 from roentgen.response.pulse_spread import _broaden_peaks, pulse_spread_matrix
+from roentgen.util import get_atomic_number
 from roentgen.util.edges import edge_products, interp_linear_extrap
 
 __all__ = ["ResponseMatrix"]
@@ -145,6 +147,8 @@ def _compute_response_matrix(
     area: Quantity[u.cm**2] = 1 * u.cm**2,
     nosigma: bool = False,
     linearpha: bool = False,
+    *,
+    scattering_function: bool = False,
     ssw_compatible: bool = False,
 ):
     """Compute the full detector energy-redistribution (response) matrix.
@@ -160,13 +164,13 @@ def _compute_response_matrix(
     Gaussian resolution broadening.
 
     ``response.detector`` must be an `~roentgen.absorption.material.Material`
-    built with ``database="mcmaster"`` or ``database="xcom"`` (a single
+    built with McMaster, XCOM, xraylib or xraydb (a single
     element, or a dict of elements), the photoelectric/Compton split this
     needs isn't available from the default NIST-backed data.
 
-    Fluorescence escape further requires the detector's elements to match
-    one of `roentgen.response.fluorescence.SUPPORTED_DETECTORS`
-    (Ge, Si, NaI, CsI, CdTe, or SXS).
+    Fluorescence escape uses the constants from ``resp_calc.pro`` for Ge, Si, NaI, CsI,
+    CdTe and SXS (`roentgen.response.fluorescence.SUPPORTED_DETECTORS`) with ``database="mcmaster"``,
+    and otherwise a generic model using the database's own K-shell data.
 
     Parameters
     ----------
@@ -197,6 +201,10 @@ def _compute_response_matrix(
     linearpha : `bool`, optional
         If `True` and ``eout`` isn't given, use a a linear (rather than log)
         output energy grid.
+    scattering_function : `bool`, optional
+        If `True`, include the incoherent scattering function S(q,Z) in the
+        Compton continuum shape (see `roentgen.response.compton`), otherwise
+        plain Klein-Nishina as in ``resp_calc.pro``.
     ssw_compatible : `bool`, optional
         Use the legacy Compton, fluorescence and peak redistribution
         calculations from ``resp_calc.pro``. The default (`False`) uses
@@ -220,10 +228,12 @@ def _compute_response_matrix(
     NotImplementedError
         If the detector's database does not provide photoelectric and Compton coefficients.
     ValueError
-        If ``response.detector``'s elements aren't one of the fixed set
-        `roentgen.response.fluorescence.SUPPORTED_DETECTORS`, or if
-        ``fwhm`` isn't given and ``nosigma`` isn't `True`.
+        If broadening is requested without ``fwhm``, or if both
+        ``scattering_function`` and ``ssw_compatible`` are enabled.
     """
+    if scattering_function and ssw_compatible:
+        raise ValueError("scattering_function=True is incompatible with ssw_compatible=True")
+
     detector = response.detector
     optical_path = response.optical_path
     cos_theta = np.cos(theta.to_value(u.rad))
@@ -266,9 +276,9 @@ def _compute_response_matrix(
     ).to_value(1 / u.cm)
     total_coefficient = photoelectric_coefficient + compton_coefficient
     detector_thickness_cm = detector.thickness.to_value(u.cm)
-    interaction_probability = 1.0 - np.exp(
-        -np.minimum(total_coefficient * detector_thickness_cm / cos_theta, 40.0)
-    )
+    # resp_calc.pro caps the optical depth at 40 to avoid float32 overflow, which makes no
+    # difference in double precision: exp(-40) is below machine epsilon
+    interaction_probability = 1.0 - np.exp(-total_coefficient * detector_thickness_cm / cos_theta)
     photoelectric_probability = (
         interaction_probability * photoelectric_coefficient / total_coefficient
     )
@@ -309,11 +319,21 @@ def _compute_response_matrix(
         )
         add_peak(escape_energy, escape_contribution)
 
+    # Compton-scatter continuum
+    # number of atoms per gram of each element, the weights S(q,Z) is averaged with
+    elements = None
+    if scattering_function:
+        zs = [int(get_atomic_number(symbol)) for symbol in detector.list_symbols]
+        elements = {
+            z: fraction / roentgen.elements.loc[z]["atomic mass"].value
+            for z, fraction in zip(zs, detector.fractional_masses)
+        }
     continuum = compton_scatter_matrix(
         u.Quantity(eout_edges, u.keV),
         u.Quantity(ein_edges, u.keV),
         compton_probability,
-        exact=not ssw_compatible,
+        ssw_compatible=ssw_compatible,
+        elements=elements,
     )
 
     eloss_matrix += continuum

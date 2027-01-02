@@ -127,13 +127,14 @@ def test_response_matrix_xcom_above_mcmaster_range():
     assert np.all(matrix.efficiency > 0)
 
 
-def test_response_matrix_unsupported_fluorescence_material():
-    # a McMaster-capable element that isn't in the fixed fluorescence list
+def test_response_matrix_generic_fluorescence_material():
+    # not in the fixed fluorescence list, so uses the generic model
     detector = Material("Au", 100 * u.micron, database="mcmaster")
     optical_path = Material("N", 1e-30 * u.um, database="mcmaster")
     response = Response(optical_path, detector)
-    with pytest.raises(ValueError):
-        response.response_matrix(_edges(5, 50, 10))
+    rm = response.response_matrix(_edges(5, 150, 10))
+    assert np.all(np.isfinite(rm.eloss_matrix))
+    assert np.all(rm.eloss_matrix >= 0)
 
 
 @pytest.mark.parametrize("detector_name", ["Si", "Ge", "NaI", "CsI", "CdTe"])
@@ -409,7 +410,7 @@ def test_compton_input_bin_centers():
     edges = [1, 5, 50] * u.keV
     probability = np.array([0.0, 1.0])
     default = compton.compton_scatter_matrix(edges, edges, probability)
-    legacy = compton.compton_scatter_matrix(edges, edges, probability, exact=False)
+    legacy = compton.compton_scatter_matrix(edges, edges, probability, ssw_compatible=True)
 
     # Both 5–50 and 25–30 keV have the same arithmetic center (27.5 keV).
     narrow = compton.compton_scatter_matrix(edges, [25, 30] * u.keV, np.array([1.0]))
@@ -419,8 +420,15 @@ def test_compton_input_bin_centers():
     np.testing.assert_array_equal(legacy[:, 1], 0.0)
 
 
-def test_ge_escape_at_small_attenuation_ratio():
+def test_ge_escape_at_small_attenuation_ratio(monkeypatch):
     detector = Material("Ge", 1 * u.cm, database="xcom")
+    # Isolate the original Ge line from the generic model's expanded line list.
+    # Keep the real XCOM attenuation coefficients at both energies.
+    monkeypatch.setattr(
+        detector._database,
+        "k_shell",
+        lambda symbol: (11.1 * u.keV, 0.471, [9.87] * u.keV, np.array([1.0])),
+    )
     energy = 10 * u.GeV
     pe = detector.photoelectric_mass_attenuation_coefficient
     ratio = (pe(energy) / pe(9.87 * u.keV)).value
