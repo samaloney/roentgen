@@ -536,3 +536,141 @@ def test_fluorescence_mixture_weights(mixture, emitter, line, line_yield, legacy
     np.testing.assert_allclose(default[0, line], expected, rtol=1e-12)
     # Reference probabilities from the original fixed-weight implementation at 60 keV.
     np.testing.assert_allclose(ssw[0, line], legacy, rtol=1e-12)
+
+
+def test_xcom_first_interaction_balance():
+    from roentgen.absorption import xcom
+
+    detector = Material("Ge", 2 * u.cm, database="xcom")
+    response = Response(Stack([]), detector)
+    for energy in (100, 3000):
+        edges = np.append(np.linspace(1e-8, energy - 1, 41), energy + 1) * u.keV
+        matrix = response.response_matrix(edges)
+        total = xcom.total_mass_attenuation("Ge", energy * u.keV)
+        coherent = xcom.coherent_mass_attenuation("Ge", energy * u.keV)
+        expected = detector.absorption(energy * u.keV) * (1 - coherent / total)
+        np.testing.assert_allclose(
+            matrix.eloss_matrix[:, -1].sum().to_value(_COUNT_AREA), expected, rtol=2e-6
+        )
+
+
+def test_xcom_pair_escape_peaks(monkeypatch):
+    # Isolate discrete peaks from the underlying Compton continuum.
+    import roentgen.response.response_matrix as module
+
+    monkeypatch.setattr(module, "compton_scatter_matrix", lambda *args, **kwargs: 0)
+    detector = Material("Ge", 5 * u.cm, database="xcom")
+    response = Response(Stack([]), detector)
+    edges = [0, 1977, 1979, 2488, 2490, 2900, 2980, 2999, 3001] * u.keV
+    matrix = response.response_matrix(edges)
+    counts = matrix.eloss_matrix[:, -1].to_value(_COUNT_AREA)
+    np.testing.assert_allclose(counts[-1], matrix.efficiency[-1])
+    for peak in (1, 3):
+        assert counts[peak] > 0
+        assert counts[peak - 1] == counts[peak + 1] == 0
+    legacy = response.response_matrix(edges, ssw_compatible=True)
+    assert np.all(legacy.eloss_matrix[[1, 3], -1].value == 0)
+
+
+@pytest.mark.filterwarnings("error::scipy.integrate.IntegrationWarning")
+@pytest.mark.parametrize(
+    "element, thickness_cm",
+    [("Si", 0.01), ("Ge", 1.0), ("Pb", 10.0), ("Pb", 100.0)],
+)
+def test_pair_escape_matches_angular_integral(element, thickness_cm):
+    from scipy.integrate import quad
+    from scipy.special import exprel
+
+    from roentgen.response.response_matrix import _pair_escape
+
+    detector = Material(element, thickness_cm * u.cm, database="xcom")
+    tau = (
+        detector.photoelectric_linear_attenuation_coefficient(511 * u.keV) * detector.thickness
+    ).to_value(u.one)
+    # Include near-transparent slabs, equal incident and escape depths, and
+    # highly oblique incidence where interactions cluster at the entrance.
+    depths = np.array([1e-6, tau, 0.1, 5.0, 80.0, 1000.0])
+    single, double = _pair_escape(detector, depths)
+
+    # At fixed direction cosine, integrate the exponential interaction density
+    # analytically over depth. Only the isotropic direction average remains.
+    def single_at_angle(mu, depth):
+        a = tau / mu
+        front = exprel(-depth - a)
+        back = np.exp(-min(depth, a)) * exprel(-abs(depth - a))
+        return (front + back) / exprel(-depth) - 2 * np.exp(-a)
+
+    expected = [
+        quad(single_at_angle, 0, 1, args=(depth,), epsabs=1e-13, epsrel=1e-12)[0]
+        for depth in depths
+    ]
+    both = quad(lambda mu: np.exp(-tau / mu), 0, 1, epsabs=1e-13, epsrel=1e-12)[0]
+    np.testing.assert_allclose(single, expected, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(double, both, rtol=1e-10, atol=1e-12)
+    assert np.all(single >= 0) and double >= 0
+    assert np.all(single + double <= 1)
+
+
+def test_xcom_interaction_balance_between_table_points():
+    detector = Material("Pb", 1 * u.cm, database="xcom")
+    energy = 1174.5 * u.keV
+    edges = [0, 1174, 1175] * u.keV
+    response = Response(Stack([]), detector).response_matrix(edges)
+    depositing = (
+        detector.photoelectric_linear_attenuation_coefficient(energy)
+        + detector.compton_linear_attenuation_coefficient(energy)
+        + detector.pair_linear_attenuation_coefficient(energy)
+    )
+    total = depositing + detector.rayleigh_linear_attenuation_coefficient(energy)
+    # This energy distinguishes the component sum from the interpolated total.
+    assert abs((total / detector.linear_attenuation_coefficient(energy)).value - 1) > 1e-3
+    expected = -np.expm1(-(total * detector.thickness).to_value(u.one)) * depositing / total
+    np.testing.assert_allclose(
+        response.eloss_matrix[:, -1].sum().to_value(_COUNT_AREA), expected.value, rtol=1e-10
+    )
+
+
+# Regression values for 3 MeV photons through a 2 cm Al window. Derived from
+# mass-weighted XCOM coefficients and the angular integral above. The two
+# escape channels include the Compton continuum. Counts include projected area.
+@pytest.mark.parametrize(
+    "material, density, angle, total, efficiency, double_bin, single_bin",
+    [
+        ("Ge", 5.32, 0, 3.51083063, 0.004281132, 0.33353079, 0.09948968),
+        ("Ge", 5.32, 60, 2.01773434, 0.004816235, 0.19168585, 0.05754467),
+        ("CdTe", 5.85, 0, 3.77883171, 0.027434876, 0.25666947, 0.33062379),
+        ("CdTe", 5.85, 60, 2.09730797, 0.029541910, 0.14245538, 0.18669166),
+    ],
+)
+def test_pair_response_with_window(
+    material, density, angle, total, efficiency, double_bin, single_bin
+):
+    composition = _COMPOUND_DETECTORS["CdTe"][0] if material == "CdTe" else material
+    detector = Material(composition, 5 * u.cm, density=density * u.g / u.cm**3, database="xcom")
+    window = Material("Al", 2 * u.cm, database="xcom")
+    edges = [0, 1977, 1979, 2488, 2490, 2900, 2980, 2999, 3001] * u.keV
+    rm = Response(window, detector).response_matrix(edges, theta=angle * u.deg, area=7 * u.cm**2)
+    counts = rm.eloss_matrix[:, -1].to_value(_COUNT_AREA)
+    np.testing.assert_allclose(counts.sum(), total, rtol=1e-6)
+    np.testing.assert_allclose(rm.efficiency[-1], efficiency, rtol=1e-6)
+    np.testing.assert_allclose(counts[[1, 3]], [double_bin, single_bin], rtol=1e-6)
+
+
+@pytest.mark.parametrize("peak", [1978, 2489])
+def test_pair_escape_gaussian_tail(monkeypatch, peak):
+    import roentgen.response.response_matrix as module
+
+    # Isolate one escape peak. A crop starting one sigma above it retains
+    # 15.8655% of its Gaussian area even though the peak itself is outside.
+    def no_continuum(channels, photons, *args, **kwargs):
+        return np.zeros((len(channels) - 1, len(photons) - 1))
+
+    monkeypatch.setattr(module, "compton_scatter_matrix", no_continuum)
+    response = Response(Stack([]), Material("Ge", 5 * u.cm, database="xcom"))
+    edges = [0, peak - 2, peak + 1, peak + 10, 2999, 3001] * u.keV
+    full = response.response_matrix(edges)
+    cropped = response.response_matrix(edges, edges[2:4], fwhm=lambda e: 2.36 * u.keV)
+    peak_area = full.eloss_matrix[1, -1]
+    assert peak_area.value > 0
+    assert cropped.eloss_matrix[0, -1].value == 0
+    np.testing.assert_allclose(cropped.pulse_height_matrix[0, -1], 0.158655254 * peak_area)

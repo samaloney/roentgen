@@ -4,6 +4,9 @@ The response combines photoelectric absorption, K-shell fluorescence
 escape and single Compton scattering, with optional Gaussian broadening.
 See :ref:`response-model-limits` and :ref:`response-ssw-compatibility`.
 
+For XCOM detectors the default response also includes Rayleigh losses and
+pair production with annihilation escape.
+
 In compatibility mode, window transmission uses the database selected
 for each optical element and CdTe escape attenuation uses per-line indexing.
 SSW uses McMaster coefficients for the window and can index the wrong CdTe
@@ -19,6 +22,7 @@ line when calculating several photon energies at once.
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.special import expn
 
 import astropy.units as u
 from astropy.units import Quantity
@@ -31,6 +35,16 @@ from roentgen.util import get_atomic_number
 from roentgen.util.edges import edge_products, interp_linear_extrap
 
 __all__ = ["ResponseMatrix"]
+
+
+def _pair_depth_rule():
+    """Map Gauss-Legendre nodes to fractional depth x = u**4 on [0, 1]."""
+    nodes, weights = np.polynomial.legendre.leggauss(32)
+    u = (nodes + 1) / 2
+    return u[:, None] ** 4, weights * 2 * u**3
+
+
+_PAIR_DEPTH_NODES, _PAIR_DEPTH_WEIGHTS = _pair_depth_rule()
 
 
 @dataclass
@@ -131,6 +145,51 @@ def _deposit_peaks(matrix, edges, energy, amount):
     columns = np.flatnonzero((energy >= edges[0]) & (energy <= edges[-1]))
     rows = np.searchsorted(edges[1:-1], energy[columns], side="right")
     matrix[rows, columns] += amount[columns]
+
+
+def _pair_escape(detector, optical_depth):
+    """Calculate annihilation photon escape probabilities given pair production.
+
+    Parameters
+    ----------
+    detector : `~roentgen.absorption.material.Material`
+        Slab supplying the thickness and photoelectric attenuation at 511 keV.
+    optical_depth : `numpy.ndarray`
+        Positive dimensionless optical depths along the incident ray, one
+        per photon energy with a nonzero pair-production probability.
+
+    Returns
+    -------
+    single : `numpy.ndarray`
+        Probability of exactly one photon escaping at each incident energy.
+    double : float
+        Probability of both photons escaping, independent of incident energy.
+
+    Notes
+    -----
+    Assume local charged-particle stopping and isotropic, back-to-back emission
+    in an infinite slab. Approximate capture by photoelectric absorption alone.
+    The angular average of exp(-tau / cos(angle)) is E2(tau). For both photons
+    to escape the combined path crosses the whole slab, independent of depth.
+
+    The expected number of of escaping photons is symmetric about the midplane.
+    Fold the incident interaction density onto the front half of the slab
+    and use a fourth-power substitution to resolve the logarithmic slope
+    of E2 near either surface.
+    """
+    mu = detector.photoelectric_linear_attenuation_coefficient(511 * u.keV)
+    tau = (mu * detector.thickness).to_value(u.one)
+    double = expn(2, tau)
+
+    # Beyond 40 optical depths either the interaction density or the escape
+    # probability is exponentially suppressed on both sides of the midplane.
+    limit = np.minimum(0.5, 40 / np.maximum(optical_depth, tau))
+    depth = limit * _PAIR_DEPTH_NODES
+    density = np.exp(-optical_depth * depth) + np.exp(-optical_depth * (1 - depth))
+    density *= optical_depth / -np.expm1(-optical_depth)
+    escapes = expn(2, tau * depth) + expn(2, tau * (1 - depth))
+    single = limit * (_PAIR_DEPTH_WEIGHTS @ (density * (escapes - 2 * double)))
+    return np.maximum(single, 0), double
 
 
 @u.quantity_input
@@ -275,6 +334,17 @@ def _compute_response_matrix(
         ein_center_quantity
     ).to_value(1 / u.cm)
     total_coefficient = photoelectric_coefficient + compton_coefficient
+    pair_coefficient = np.zeros_like(total_coefficient)
+    if not ssw_compatible and detector._database.name == "xcom":
+        # Sum the interpolated components so the interaction fractions sum to one.
+        # Rayleigh removes the photon from the primary beam without a pulse.
+        pair_coefficient = detector.pair_linear_attenuation_coefficient(
+            ein_center_quantity
+        ).to_value(1 / u.cm)
+        rayleigh_coefficient = detector.rayleigh_linear_attenuation_coefficient(
+            ein_center_quantity
+        ).to_value(1 / u.cm)
+        total_coefficient += rayleigh_coefficient + pair_coefficient
     detector_thickness_cm = detector.thickness.to_value(u.cm)
     # resp_calc.pro caps the optical depth at 40 to avoid float32 overflow, which makes no
     # difference in double precision: exp(-40) is below machine epsilon
@@ -318,6 +388,21 @@ def _compute_response_matrix(
             fluorescence_probability[:, line] * efficiency / (1.0 - total_fluorescence_probability)
         )
         add_peak(escape_energy, escape_contribution)
+
+    # Add pair events after fluorescence so K escape applies only to photoabsorption.
+    active = np.flatnonzero((pair_coefficient > 0) & (interaction_probability > 0))
+    if active.size:
+        depth = total_coefficient[active] * detector_thickness_cm / cos_theta
+        single, double = _pair_escape(detector, depth)
+        pairs = (
+            window_transmission * interaction_probability * pair_coefficient / total_coefficient
+        )[active]
+        full = pairs * np.maximum(1 - single - double, 0)
+        efficiency[active] += full
+        for loss, amount in ((0, full), (511, pairs * single), (1022, pairs * double)):
+            contribution = np.zeros_like(ein_center)
+            contribution[active] = amount
+            add_peak(ein_center - loss, contribution)
 
     # Compton-scatter continuum
     # number of atoms per gram of each element, the weights S(q,Z) is averaged with

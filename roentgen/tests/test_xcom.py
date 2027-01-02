@@ -8,8 +8,10 @@ from roentgen.absorption.material import Material
 from roentgen.absorption.xcom import (
     MISSING_ELEMENTS,
     _XCOMTable,
+    _xcom_directory,
     coherent_mass_attenuation,
     incoherent_mass_attenuation,
+    pair_mass_attenuation,
     photoelectric_mass_attenuation,
     total_mass_attenuation,
 )
@@ -105,15 +107,63 @@ def test_xcom_triplicate_energies_preserve_both_sides_of_edge(z, edge, below, ab
     assert_allclose(photoelectric_mass_attenuation(z, edge * u.keV).to_value("cm2/g"), above)
 
 
-def test_total_is_sum_of_components():
-    energy = u.Quantity([5, 30, 100], "keV")
-    total = total_mass_attenuation("Ge", energy)
-    components = (
-        photoelectric_mass_attenuation("Ge", energy)
-        + coherent_mass_attenuation("Ge", energy)
-        + incoherent_mass_attenuation("Ge", energy)
+def _component_sum(element, energy):
+    return (
+        photoelectric_mass_attenuation(element, energy)
+        + coherent_mass_attenuation(element, energy)
+        + incoherent_mass_attenuation(element, energy)
+        + pair_mass_attenuation(element, energy)
     )
-    assert_allclose(total.value, components.value, rtol=1e-6)
+
+
+@pytest.mark.parametrize("z", [z for z in range(1, 93) if z not in MISSING_ELEMENTS])
+def test_total_at_tabulated_energies(z):
+    # At repeated edges the public API selects the upper side.
+    with (_xcom_directory / f"z{z:02d}.csv").open() as table:
+        rows = (line for line in table if not line.startswith("#"))
+        energy = np.unique(np.loadtxt(rows, delimiter=",", skiprows=1, usecols=0)) * u.keV
+    assert_allclose(_component_sum(z, energy), total_mass_attenuation(z, energy), rtol=1e-6)
+
+
+@pytest.mark.parametrize("element", ["H", "Si", "Ge", "Cd", "Pb"])
+def test_interpolated_high_energy_total(element):
+    # The total and components are interpolated independently. The largest
+    # discrepancy in the bundled pair-production range is about 0.56% for H.
+    energy = np.geomspace(1022, 1e8, 2001) * u.keV
+    assert_allclose(
+        _component_sum(element, energy), total_mass_attenuation(element, energy), rtol=0.006
+    )
+
+
+@pytest.mark.parametrize("energy", [3 * u.MeV, [0.1, 1.022, 1.7, 3] * u.MeV])
+@pytest.mark.parametrize(
+    "name, component", [("rayleigh", coherent_mass_attenuation), ("pair", pair_mass_attenuation)]
+)
+def test_xcom_material_components(name, component, energy):
+    density = 5850 * u.kg / u.m**3
+    detector = Material({"Cd": 2, "Te": 3}, 1 * u.mm, density=density, database="xcom")
+    expected = 0.4 * component("Cd", energy) + 0.6 * component("Te", energy)
+    mass = getattr(detector, f"{name}_mass_attenuation_coefficient")(energy)
+    linear = getattr(detector, f"{name}_linear_attenuation_coefficient")(energy)
+    assert mass.shape == linear.shape == energy.shape
+    assert_allclose(mass.to_value("cm2/g"), expected.to_value("cm2/g"))
+    assert_allclose(linear.to_value("1/cm"), (expected * density).to_value("1/cm"))
+
+
+@pytest.mark.parametrize("database", ["nist", "mcmaster", "xraylib", "xraydb"])
+def test_pair_requires_xcom(database):
+    detector = Material("Ge", 1 * u.mm, database=database)
+    with pytest.raises(NotImplementedError, match="pair production"):
+        detector.pair_linear_attenuation_coefficient(30 * u.keV)
+
+
+def test_mcmaster_rayleigh_component():
+    from roentgen.absorption import mcmaster
+
+    detector = Material("Ge", 1 * u.cm, database="mcmaster")
+    energy = [30, 100] * u.keV
+    expected = mcmaster.rayleigh_mass_attenuation("Ge", energy)
+    assert_allclose(detector.rayleigh_mass_attenuation_coefficient(energy), expected)
 
 
 def test_material_database_xcom():
@@ -129,6 +179,8 @@ def test_material_default_database_rejects_component_access():
     detector = Material("Ge", 500 * u.um)  # default database="nist"
     with pytest.raises(NotImplementedError):
         detector.photoelectric_mass_attenuation_coefficient(30 * u.keV)
+    with pytest.raises(NotImplementedError):
+        detector.rayleigh_mass_attenuation_coefficient(30 * u.keV)
 
 
 @pytest.mark.parametrize(
@@ -151,3 +203,28 @@ def test_xcom_triplicate_edge(z, edge, below, above):
         photoelectric_mass_attenuation(z, edge * u.keV).to_value("cm2/g"),
         above,
     )
+
+
+def test_pair_production_threshold_and_tabulated_channels():
+    pair = pair_mass_attenuation("Ge", [1, 1.022, 1.023, 1.1, 3] * u.MeV)
+    values = pair.to_value(u.cm**2 / u.g)
+    assert np.all(values[:2] == 0)
+    assert 0 < values[2] < values[3]
+    np.testing.assert_allclose(
+        values[3:], [5.75779677e-6, 0.00446041208 + 1.07073120e-5], rtol=1e-6
+    )
+
+
+def test_electron_field_pair_threshold():
+    # Isolate the electron contributoin on Ge. The nuclear
+    # channel is already open and dominates the total near 2044 keV.
+    table = _XCOMTable(32)
+    del table._pairs[1022.0]
+    energies = np.array([2043.0, 2044.0, 2045.0, 2100.0])
+    electron = table.evaluate("pair", energies)
+    np.testing.assert_array_equal(electron[:2], 0.0)
+    # The first positive Ge sample is at 2100 keV. Below it the reduced
+    # coefficient is constant, leaving only the cubic threshold factor.
+    first = 5.3259543442152335e-9
+    assert_allclose(electron[2], first * ((1 / 2045) / (56 / 2100)) ** 3, rtol=1e-10)
+    assert_allclose(electron[3], first, rtol=1e-12)

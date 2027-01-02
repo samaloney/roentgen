@@ -23,7 +23,7 @@ def test_components_sum_to_total(database):
     parts = (
         fe.photoelectric_mass_attenuation_coefficient(_ENERGY)
         + fe.compton_mass_attenuation_coefficient(_ENERGY)
-        + get_database(database).rayleigh("Fe", _ENERGY)
+        + fe.rayleigh_mass_attenuation_coefficient(_ENERGY)
     )
     assert_allclose(total.to_value("cm2/g"), parts.to_value("cm2/g"), rtol=1e-6)
 
@@ -102,3 +102,15 @@ def test_backends_agree_on_broadened_cdte_response():
     # absolute discrepancy per incident bin so channel differences cannot cancel.
     a, b = matrices
     assert np.all(np.abs(a - b).sum(axis=0) < 0.01 * a.sum(axis=0))
+
+
+@pytest.mark.parametrize("shape", [(), (4,), (2, 2), (2, 1, 2), (0, 2)])
+@pytest.mark.parametrize("component", ["", "photoelectric_", "compton_", "rayleigh_"])
+def test_mixture_attenuation_preserves_shape(database, component, shape):
+    material = Material({"Cd": 2, "Te": 3}, 1 * u.mm, database=database)
+    coefficient = getattr(material, f"{component}mass_attenuation_coefficient")
+    energies = _ENERGY[: int(np.prod(shape))].reshape(shape)
+    result = coefficient(energies.to(u.eV))
+    expected = [coefficient(e).to_value("cm2/g") for e in energies.reshape(-1)]
+    assert result.shape == shape
+    assert_allclose(result.to_value("cm2/g"), np.reshape(expected, shape))

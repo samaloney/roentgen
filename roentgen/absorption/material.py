@@ -142,26 +142,30 @@ class Material(object):
 
     @u.quantity_input(energy=u.keV)
     def mass_attenuation_coefficient(self, energy):
-        if self._database is get_database("nist"):
-            coefficients = [
-                attenuation.func(energy) for attenuation in self.mass_attenuation_coefficients
-            ]
-        else:
-            coefficients = [self._database.total(symbol, energy) for symbol in self.list_symbols]
+        """Return the the total mass attenuation coefficient at the given photon energis.
 
-        result = np.sum(
-            np.vstack(
-                [
-                    coefficient * frac_mass
-                    for coefficient, frac_mass in zip(coefficients, self.fractional_masses)
-                ]
-            ),
-            axis=0,
-        )
-        if energy.isscalar:
-            return result[0]
-        else:
-            return result
+        XCOM interpolates the tabulated total for transmission and absorption.
+        The default XCOM response sums the separately interpolated components
+        to keep interaction probabilities consistent between table points.
+        """
+        if self._database is not get_database("nist"):
+            return self._component_mass_attenuation(self._database.total, energy)
+
+        coefficients = [
+            attenuation.func(energy) * fraction
+            for attenuation, fraction in zip(
+                self.mass_attenuation_coefficients, self.fractional_masses
+            )
+        ]
+        return np.sum(np.stack(coefficients), axis=0)
+
+    def _component_mass_attenuation(self, component, energy):
+        """Weight each element by mass and preserve the input energy shape."""
+        coefficients = [
+            component(symbol, energy) * fraction
+            for symbol, fraction in zip(self.list_symbols, self.fractional_masses)
+        ]
+        return np.sum(np.stack(coefficients), axis=0)
 
     @u.quantity_input(energy=u.keV)
     def photoelectric_mass_attenuation_coefficient(self, energy):
@@ -175,19 +179,7 @@ class Material(object):
         energy : `astropy.units.Quantity`
             An array of energies in keV
         """
-        result = np.sum(
-            np.vstack(
-                [
-                    self._database.photoelectric(symbol, energy) * frac_mass
-                    for symbol, frac_mass in zip(self.list_symbols, self.fractional_masses)
-                ]
-            ),
-            axis=0,
-        )
-        if energy.isscalar:
-            return result[0]
-        else:
-            return result
+        return self._component_mass_attenuation(self._database.photoelectric, energy)
 
     @u.quantity_input(energy=u.keV)
     def compton_mass_attenuation_coefficient(self, energy):
@@ -201,19 +193,53 @@ class Material(object):
         energy : `astropy.units.Quantity`
             An array of energies in keV
         """
-        result = np.sum(
-            np.vstack(
-                [
-                    self._database.compton(symbol, energy) * frac_mass
-                    for symbol, frac_mass in zip(self.list_symbols, self.fractional_masses)
-                ]
-            ),
-            axis=0,
-        )
-        if energy.isscalar:
-            return result[0]
-        else:
-            return result
+        return self._component_mass_attenuation(self._database.compton, energy)
+
+    @u.quantity_input(energy=u.keV)
+    def rayleigh_mass_attenuation_coefficient(self, energy):
+        """Return the mass attenaution coefficient for coherent (Rayleigh) scattering.
+
+        Available with McMaster, XCOM, xraylib and xraydb.
+
+        Parameters
+        ----------
+        energy : `astropy.units.Quantity`
+            Photon energy or array of of energies convertible to keV.
+
+        Returns
+        -------
+        `astropy.units.Quantity`
+            Attenuation coefficient in cm**2/g, with the input energy shape.
+
+        Raises
+        ------
+        NotImplementedError
+            If the selected database lacks this component.
+        """
+        return self._component_mass_attenuation(self._database.rayleigh, energy)
+
+    @u.quantity_input(energy=u.keV)
+    def pair_mass_attenuation_coefficient(self, energy):
+        """Return the mass attenuation coefficient for combined nuclear- and electron-field pair production.
+
+        Available with XCOM. The coefficient is zero below threshold.
+
+        Parameters
+        ----------
+        energy : `astropy.units.Quantity`
+            Photon energy or array of energies convertible to keV.
+
+        Returns
+        -------
+        `astropy.units.Quantity`
+            Attenuation coefficient in cm**2/g, with the input energy shape.
+
+        Raises
+        ------
+        NotImplementedError
+            If the selected database lacks this component.
+        """
+        return self._component_mass_attenuation(self._database.pair, energy)
 
     @u.quantity_input(energy=u.keV)
     def transmission(self, energy):
@@ -287,6 +313,52 @@ class Material(object):
             An array of energies in keV.
         """
         return self.compton_mass_attenuation_coefficient(energy) * self.density
+
+    @u.quantity_input(energy=u.keV)
+    def rayleigh_linear_attenuation_coefficient(self, energy):
+        """Return the linear attenuation coefficient for coherent (Rayleigh) scattering.
+
+        Available with McMaster, XCOM, xraylib and xraydb.
+
+        Parameters
+        ----------
+        energy : `astropy.units.Quantity`
+            Photon energy or array of energies convertibel to keV.
+
+        Returns
+        -------
+        `astropy.units.Quantity`
+            Attenuation coefficient in inverse length, with the input energy shape.
+
+        Raises
+        ------
+        NotImplementedError
+            If the selected database lacks this component.
+        """
+        return self.rayleigh_mass_attenuation_coefficient(energy) * self.density
+
+    @u.quantity_input(energy=u.keV)
+    def pair_linear_attenuation_coefficient(self, energy):
+        """Return the linear attenuation coefficient for combined nuclear- and electron-field pair production.
+
+        Available with XCOM. The coefficient is zero below threshold.
+
+        Parameters
+        ----------
+        energy : `astropy.units.Quantity`
+            Photon energy or array of energies convertible to keV.
+
+        Returns
+        -------
+        `astropy.units.Quantity`
+            Attenuation coefficient in inverse length, with the input energy shape.
+
+        Raises
+        ------
+        NotImplementedError
+            If the selected database lacks this component.
+        """
+        return self.pair_mass_attenuation_coefficient(energy) * self.density
 
 
 class Stack(object):
@@ -458,18 +530,22 @@ class Response(object):
         K-shell fluorescence escape peaks, and (if ``fwhm`` is given)
         Gaussian resolution broadening.
 
-        The detector needs separate photoelectric and Compton coefficients.
+        The detcetor needs separate photoelectric and Compton coefficients.
         Use ``"mcmaster"``, ``"xcom"``, ``"xraylib"`` or ``"xraydb"``.
         McMaster detectors made of Ge, Si, NaI, CsI, CdTe or SXS use the
         SSW fluorescence constants. Other detectors use the generic model
         described in `roentgen.response.fluorescence`.
 
+        By default, XCOM treats Rayleigh scattering as a loss and includes
+        pair production with full-energy and single and double escape peaks.
+        The slab model assumes local charged-particle stopping and photoelectric
+        capture of annihilation photons, neglecting lateral escape and secondary
+        scattering. See :doc:`/examples/tutorial_15` for a 3 MeV example.
+
         .. warning::
-            With ``ssw_compatible=True``, sampling the Compton continuum at
-            channel centers can give an incorrect total probability even
-            with full recoil coverage. In both modes, the XCOM response
-            omits Rayleigh losses and
-            pair production even where the tables cover these processes.
+            With ``ssw_compatible=True``, the response omits Rayleigh losses
+            and pair production. Sampling the Compton continuum at channel
+            centers can give an incorrect total even with full recoil coverage.
             See :ref:`response-model-limits`.
 
         Parameters
@@ -513,8 +589,11 @@ class Response(object):
             ``smatrix`` in ct cm2 / (ph keV), so
             ``pulse_height_matrix @ (flux * np.diff(ein) * exposure)`` is counts
             per output bin for a flux density in ph / (keV s cm2).
-            ``efficiency`` and ``pulse_shape`` are dimensionless. By default,
-            ``pulse_shape`` broadens only the binned Compton continuum.
+            ``efficiency`` is the full-energy probability after window transmission,
+            before area scaling, channel selection and broadening. For the default
+            XCOM model it includes pair events with both annihilation photons
+            captured. In this mode, the dimensionless ``pulse_shape`` matrix
+            broadens only the binned Compton continuum.
             Use ``pulse_height_matrix`` for the full broadened response.
 
         Raises

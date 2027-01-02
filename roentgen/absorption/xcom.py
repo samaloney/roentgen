@@ -7,6 +7,9 @@ Current NIST data (unlike the McMaster et al. 1969/1970 coefficients in
 (Rayleigh) scattering, incoherent (Compton) scattering, photoelectric
 absorption, and nuclear/electron-field pair production.
 
+The default XCOM detector response treats coherent scattering as a
+zero-deposit loss and includes pair production with annihilation escape.
+
 Source: SSW's ``$SSW/packages/xray/dbase/xcom.fits`` (see
 :download:`scripts/extract_xcom.py <../../scripts/extract_xcom.py>`), the
 same data ``xsec.pro``'s ``use_xcom`` path reads via its own ``xcom`` IDL object.
@@ -34,6 +37,7 @@ __all__ = [
     "photoelectric_mass_attenuation",
     "coherent_mass_attenuation",
     "incoherent_mass_attenuation",
+    "pair_mass_attenuation",
     "total_mass_attenuation",
 ]
 
@@ -89,7 +93,24 @@ class _XCOMTable:
             for column in _COMPONENT_COLUMNS
         }
 
+        # Factor out the cubic threshold dependence before log interpolation.
+        # Below the first positive sample hold only the reduced coefficient fixed.
+        self._pairs = {}
+        for name, threshold in (("pair_nuclear", 1022.0), ("pair_electron", 2044.0)):
+            values = np.asarray(table[name], dtype=float)[keep]
+            positive = (energy[keep] > threshold) & (values > 0)
+            scale = (1 - threshold / energy[keep][positive]) ** 3
+            self._pairs[threshold] = log_energy[positive], np.log10(values[positive] / scale)
+
     def evaluate(self, column, energy_kev):
+        if column == "pair":
+            # Use the same bounds check as the other components.
+            self._interp["total_with_coherent"](np.log10(energy_kev))
+            return sum(
+                np.maximum(0, 1 - threshold / energy_kev) ** 3
+                * 10 ** np.interp(np.log10(energy_kev), grid, reduced)
+                for threshold, (grid, reduced) in self._pairs.items()
+            )
         return 10 ** self._interp[column](np.log10(energy_kev))
 
 
@@ -177,10 +198,37 @@ def incoherent_mass_attenuation(element, energy):
     return _evaluate(element, energy, "incoherent")
 
 
+def pair_mass_attenuation(element, energy):
+    """Return the combined nuclear- and electron-field pair attenuation.
+
+    Parameters
+    ----------
+    element : str or int
+        Element symbol, name or atomic number.
+    energy : `astropy.units.Quantity`
+        Photon energies from 1 keV to 100 GeV.
+
+    Returns
+    -------
+    `astropy.units.Quantity`
+        Pair-production mass attenuation coefficient in cm²/g.
+
+    Notes
+    -----
+    Each contribution vanishes at and below its threshold (1022 keV for
+    the nuclear field and 2044 keV for the electron field). Above threshold,
+    the interpolator divides out ``(1 - threshold / energy)**3``, interpolates
+    the reduced coefficient in log-log space and restores the factor.
+    Between threshold and the first positive sample it holds the reduced
+    coefficient at that sample's value.
+    """
+    return _evaluate(element, energy, "pair")
+
+
 def total_mass_attenuation(element, energy):
     """
     The total mass attenuation coefficient (photoelectric + coherent +
-    incoherent), matching ``xsec.pro``'s ``use_xcom``, ``'AB'`` type.
+    incoherent + both pair-production channels) from the tabulated total.
 
     Parameters
     ----------
