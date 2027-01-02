@@ -465,8 +465,10 @@ class Response(object):
         described in `roentgen.response.fluorescence`.
 
         .. warning::
-            Compton channel probabilities use approximate sampling and can
-            sum incorrectly. The XCOM response omits Rayleigh losses and
+            With ``ssw_compatible=True``, sampling the Compton continuum at
+            channel centers can give an incorrect total probability even
+            with full recoil coverage. In both modes, the XCOM response
+            omits Rayleigh losses and
             pair production even where the tables cover these processes.
             See :ref:`response-model-limits`.
 

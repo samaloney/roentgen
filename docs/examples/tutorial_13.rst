@@ -137,26 +137,27 @@ model and its distance (for a point source it falls as :math:`1/r^2`):
 Current limits of the response model
 ------------------------------------
 
-Two approximations affectt both modes. Keep these in mind when interpreting
-the response, especially on coarse girds or at high photon energies.
+**Compton continuum.** By default, the response integrates the differential
+cross-section over the recoil energies in each output channel. It normalizes
+the continuum over the full recoil range, from zero to the Compton edge.
+With full coverage, the channel probabilities sum to the Compton interaction
+probability after window transmission. Cropping the grid removes the
+probability outside its boundaries without rescaling the remaining channels.
 
-**Compton continuum.** Each channel uses a sample of the recoil spectrum
-times the channel width. The normalization uses a separate grid starting at
-0.1 keV. Even with full recoil coverage, the summed probabilities can be
-too high or too low. The planned Compton integration update iwll integrate
-the scattering cross-section over the angles corresponding to each channel
-and normalize over the full anglar range, including zero recoil. A cropped
-grid should still omit probability outside its boundaries.
+With ``ssw_compatible=True``, the response samples the recoil spectrum at
+channel centers and multiplies by the channel widths. It estimates the
+normalization separately on a 100-bin logarithmic grid starting at 0.1 keV.
+Even with full coverage, the sum can be too high or too low, especially
+on coarse grids.
 
-**High-energy XCOM response.** Teh energy range of the attenuation tables
-extends beyond the the processes modfled here. Teh dtector calculation currently
-includes only photoelectric absorption and incoherent Compton csattering.
+**High-energy XCOM response.** In both modes, the detector model currently
+includes only photoelectric absorption and incoherent Compton scattering.
 Above the nuclear pair-production threshold (about 1.022 MeV), omitting
-pair production can change both the interaction probabliities and the
-spectrum. The planned XCOM updtae will include Rayleigh scattering as a
-loss, pair production, and and peaks from the escape of of one or both 511 keV
-annihilation photons. Nutil then, avoid using thsi response for quantitative
-predictions where thosse processes matter.
+pair production can change both the interaction probabilities and the
+spectrum. The planned XCOM update will include Rayleigh scattering as a
+loss, pair production, and peaks from the escape of one or both 511 keV
+annihilation photons. Until then, avoid quantitative predictions where
+these processes matter.
 
 .. _response-ssw-compatibility:
 
@@ -164,9 +165,9 @@ Matching SSW with ``ssw_compatible``
 ------------------------------------
 
 Use ``ssw_compatible=True`` to compare with historical SolarSoft (SSW)
-``resp_calc.pro`` results. The flag selects legacy calculations withuot
+``resp_calc.pro`` results. The flag selects legacy calculations without
 changing the detector or window databases. For the closest comparison, use
-``database="mcmaster"`` for boh, with the original detector composition.
+``database="mcmaster"`` for both, with the original detector composition.
 
 .. list-table:: How the response modes differ
    :header-rows: 1
@@ -181,8 +182,11 @@ changing the detector or window databases. For the closest comparison, use
    * - Klein–Nishina cross-section
      - Standard scattering formula
      - Extra factor of scattered to incident photon energy from ``klein.pro``
+   * - Compton continuum
+     - Integrates each channel and normalizes over the full recoil range
+     - Samples channel centers and normalizes on a separate logarithmic grid
    * - Last Compton channel
-     - Width limited by the upper output edge
+     - Integrates up to the lower of the Compton edge and the upper output edge
      - Width can extend to the maximum recoil energy beyond that edge
    * - Window transmission
      - Applied to all components
@@ -202,14 +206,14 @@ changing the detector or window databases. For the closest comparison, use
        from outside the grid
      - Applies the channel-center pulse-spread matrix to the binned response
 
-Both modes check for missing McMaster fits and and use teh correcf attenuation
+Both modes check for missing McMaster fits and use the correct attenuation
 coefficient for each CdTe escape line. The latter fixes an indexing error in
 ``fluorescence.pro``, so multi-energy CdTe results can differ from IDL even
 in compatibility mode.
 
 When you supply ``fwhm``, use ``pulse_height_matrix`` for the complete
 broadened response. In default mode, ``pulse_shape`` acts only on the binned
-Compton continuum. Multiplying it by ``eloss_matrix`` cannot gegerally
+Compton continuum. Multiplying it by ``eloss_matrix`` cannot generally
 recover the original paek positions or tails from outside teh grid.
 The legacy calculation uses ``pulse_shape @ eloss_matrix`` for all componenst.
 
